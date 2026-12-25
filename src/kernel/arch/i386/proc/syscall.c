@@ -39,6 +39,7 @@
 #include <kernel/video.h>
 #include <kernel/heap.h>
 #include <kernel/vmm.h>
+#include <kernel/uaccess.h>
 #include <kernel/pmm.h>
 #include <kernel/surface.h>
 #include <kernel/elf.h>
@@ -408,6 +409,13 @@ static long syscall_file_pread(fd_entry_t *e, uint8_t *dst, uint64_t off, uint32
 
 static void syscall_dispatch_inner(registers_t *regs)
 {
+    int bad = uaccess_check_syscall(regs);
+    if (bad) {
+        regs->eax = (uint32_t)bad;
+        signal_check_user(regs);
+        return;
+    }
+
     switch (regs->eax) {
 
     /* ------------------------------------------------------------------
@@ -2173,7 +2181,7 @@ static void syscall_dispatch_inner(registers_t *regs)
         const char *path = (const char *)(uintptr_t)regs->ebx;
         char *buf        = (char *)(uintptr_t)regs->ecx;
         uint32_t bufsz   = regs->edx;
-        if (!path || !buf || bufsz == 0) { regs->eax = 0; break; }
+        if (!path || !buf || bufsz < 4) { regs->eax = 0; break; }  /* ls_cb needs cap - 2 */
         ls_ctx_t ctx = { buf, bufsz, 0 };
         buf[0] = '\0';
         vfs_complete(path, "", ls_cb, &ctx);
@@ -2189,7 +2197,7 @@ static void syscall_dispatch_inner(registers_t *regs)
     case SYS_DISK_INFO: {
         char    *buf   = (char *)(uintptr_t)regs->ebx;
         uint32_t cap   = regs->ecx;
-        if (!buf || cap == 0) { regs->eax = 0; break; }
+        if (!buf || cap < 4) { regs->eax = 0; break; }   /* the loops use cap - 2 */
         uint32_t off = 0;
         for (int i = 0; i < IDE_MAX_DRIVES; i++) {
             const ide_drive_t *d = ide_get_drive((uint8_t)i);
@@ -2227,7 +2235,7 @@ static void syscall_dispatch_inner(registers_t *regs)
     case SYS_PCI_INFO: {
         char    *buf = (char *)(uintptr_t)regs->ebx;
         uint32_t cap = regs->ecx;
-        if (!buf || cap == 0) { regs->eax = 0; break; }
+        if (!buf || cap < 128) { regs->eax = 0; break; }   /* one line is up to 96 */
         uint32_t off = 0;
 
 #define PCI_APPEND(s) do { for (const char *_p = (s); *_p && off < cap - 2; _p++) buf[off++] = *_p; } while(0)

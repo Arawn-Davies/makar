@@ -79,6 +79,29 @@ int main(int argc, char **argv)
     check(refused(syscall4(SYS_MMAP2, 0x50000000, (long)0xF0000000u, 3, 0x32)), "mmap fixed wrapping length");
     check(refused(syscall4(SYS_MMAP2, 0, (long)0x90000000u, 3, 0x22)), "mmap wrapping length");
 
+    /* Every pointer argument is checked: kernel memory, unmapped memory, a
+     * range that runs off the end, and pointers nested in user memory. */
+    void *kern = (void *)0xC0300000u, *hole = (void *)0x70000000u;
+    char tiny[4] = { 0, 'x', 'x', 'x' };
+    unsigned int iov[2] = { 0xC0300000u, 16 };
+    char *bad_argv[2] = { (char *)kern, 0 };
+    int zfd = sys_open("/apps/hello.elf", O_RDONLY);
+    check(syscall3(SYS_READ, zfd, (long)kern, 16) == -14, "read into the kernel");
+    check(syscall3(SYS_READ, zfd, (long)hole, 16) == -14, "read into a hole");
+    check(syscall3(SYS_READ, zfd, (long)0xBFFEFFF8u, 64) == -14, "read past the stack top");
+    sys_close(zfd);
+    check(syscall3(SYS_WRITE, 2, (long)kern, 16) == -14, "write from the kernel");
+    check(syscall3(SYS_WRITEV, 2, (long)iov, 1) == -14, "writev from the kernel");
+    check(syscall3(SYS_OPEN, (long)hole, 0, 0) == -14, "open with a bad path");
+    check(syscall2(SYS_STAT, (long)"/apps", (long)kern) == -14, "stat into the kernel");
+    check(syscall3(SYS_EXECVE, (long)"/apps/hello.elf", (long)bad_argv, 0) == -14, "execve argv from the kernel");
+    check(syscall2(SYS_IPC_NBRECV, -1, 0) == -14, "ipc to NULL");
+    check(syscall2(SYS_GETCWD, (long)kern, 64) == -14, "getcwd into the kernel");
+    syscall2(SYS_DISK_INFO, (long)tiny, 1);
+    check(tiny[1] == 'x' && tiny[2] == 'x', "disk_info respects a tiny buffer");
+    volatile char *lazy = (volatile char *)sys_mmap(0, 0x2000, 3, 0x22, -1, 0);
+    check(syscall2(SYS_GETCWD, (long)lazy + 0xFFE, 64) > 0, "untouched mmap pages are accepted");
+
     /* Numbers musl uses that once reached a Makar call: madvise (reboot),
      * getdents64 (shut down), tkill (installer). */
     check(syscall3(219, 0, 0, 0) == -38 && syscall3(220, -1, 0, 0) < 0 &&

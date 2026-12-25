@@ -104,6 +104,10 @@ i386: a hosted libc issues those numbers itself, so a Makar call there would run
 by accident (before this split, musl's `madvise` was Makar's reboot). A Linux
 call Makar lacks returns `-ENOSYS`.
 
+Pointer arguments are checked before a handler runs (`proc/uaccess.c`): a
+string or buffer the caller could not itself access returns `-EFAULT`. A new
+call that takes a pointer needs an entry in the `s_uargs` table there.
+
 Makar extensions provide functionality that would normally be handled by
 termios, ioctl, framebuffer drivers, devfs, procfs, or shell helpers on a
 larger Unix system.
