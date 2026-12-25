@@ -198,4 +198,5 @@ Chosen over newlib / an own-libc / an own dynamic linker.  Plan:
 - [x] **T68** — `sh.elf` quoting. Single quotes keep `$` literal, quoted wildcards and operators stay text, redirections need no spaces, `2>&1` works, and builtins run in pipelines. `exit` inside a block leaves the script. `md5`, `sha256` and `microhash` read all of stdin (they stopped at 64 KiB). New `cmp`. Test: `src/userspace/sh-test.sh`.
 - [x] **T69** — Faults the SSH port brought out:
   - virtio-net overwrote a frame the card had not sent yet; it has 32 transmit slots now. Test: `./run.sh nettest`.
+  - Printing while the resolution changed could panic without end. Test: ktest `vesa_resolution`.
 - [ ] **T36** — Compile against musl inside Makar, and publish the toolchain → GHCR (parked)

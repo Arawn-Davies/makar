@@ -7,6 +7,7 @@
 #include "shell_priv.h"
 
 #include <kernel/tty.h>
+#include <kernel/task.h>
 #include <kernel/vesa.h>
 #include <kernel/video.h>
 #include <kernel/vesa_tty.h>
@@ -274,16 +275,19 @@ int admin_setmode(const char *mode)
         /* Prefer the bound accelerated driver's own mode-set (SVGA II uses its
          * registers).  VMSVGA ignores the Bochs DISPI registers, so the DISPI
          * path below would wrongly reject the mode as unsupported. */
+        preempt_disable();      /* nothing may print until the console fits again */
         if (video_set_mode(w, h) != 0) {
             /* Fall back to Bochs DISPI.  Refuse modes the adapter can't scan out
              * before touching the hardware, so we stay in the working mode
              * rather than half-switching into a framebuffer that overruns VRAM
              * and faults. */
             if (!bochs_vbe_available()) {
+                preempt_enable();
                 t_writestring("Error: Bochs VBE not available on this hardware.\n");
                 return -2;
             }
             if (!bochs_vbe_mode_supported(w, h, 32)) {
+                preempt_enable();
                 uint32_t mw = 0, mh = 0, mb = 0;
                 bochs_vbe_caps(&mw, &mh, &mb);
                 t_writestring("Error: ");
@@ -314,6 +318,7 @@ int admin_setmode(const char *mode)
             vesa_tty_setcolor(SHELL_FG_RGB, SHELL_BG_RGB);
             vesa_tty_clear();
         }
+        preempt_enable();
 
         t_writestring("Mode: ");
         t_dec(w); t_writestring("x"); t_dec(h); t_writestring("x32\n");

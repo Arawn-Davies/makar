@@ -3325,11 +3325,15 @@ static void test_vesa_resolution(void)
 
         res_countdown(name);
 
+        preempt_disable();
         vesa_tty_set_scale(scale);
         if (hw)
             bochs_vbe_set_mode(w, h, 32);
         vesa_update_geometry(w, h, 32);
         vesa_tty_init();
+        preempt_enable();
+        vesa_put_pixel(w, 0, 0);        /* off the screen: ignored */
+        vesa_put_pixel(0, h, 0);
 
         /* Hold the new resolution for 1 second so it is visible. */
         t_writestring("[ktest] vesa_resolution: now at ");
@@ -3355,11 +3359,13 @@ static void test_vesa_resolution(void)
     t_dec(saved_w); t_writestring("x"); t_dec(saved_h);
     t_writestring("\n");
     uint32_t restore_scale = (saved_w >= 1280) ? 2u : 1u;
+    preempt_disable();
     vesa_tty_set_scale(restore_scale);
     if (hw)
         bochs_vbe_set_mode(saved_w, saved_h, 32);
     vesa_update_geometry(saved_w, saved_h, 32);
     vesa_tty_init();
+    preempt_enable();
 
     ktest_summary();
 }

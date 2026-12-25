@@ -95,8 +95,7 @@ Write a pixel at (`x`, `y`).  `colour` is a 32-bit packed value in
 `0x00RRGGBB` format; the function shifts and masks the channels to match the
 framebuffer's reported layout before writing the correct number of bytes.
 
-**No bounds checking is performed.**  Out-of-bounds coordinates will corrupt
-adjacent framebuffer memory or crash the system.
+A pixel outside the framebuffer is ignored.
 
 ### `vesa_clear`
 

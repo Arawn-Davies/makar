@@ -41,8 +41,7 @@ bool vesa_init(multiboot2_info_t *mbi);
 const vesa_fb_t *vesa_get_fb(void);
 
 /* Write a 32-bit ARGB colour to pixel (x, y).
- * The caller is responsible for ensuring x < fb->width and y < fb->height;
- * out-of-bounds coordinates will corrupt adjacent memory or crash the system. */
+ * A pixel outside the framebuffer is ignored. */
 void vesa_put_pixel(uint32_t x, uint32_t y, uint32_t colour);
 
 /* Fill the entire framebuffer with a single 32-bit ARGB colour. */
