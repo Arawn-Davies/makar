@@ -253,7 +253,9 @@ static void cmd_mkfs(int argc, char **argv)
     t_dec(sectors / 2048u);
     t_writestring(" MiB) as FAT32...\n");
 
+    vfs_fs_lock();
     err = fat32_mkfs(drive, lba, sectors);
+    vfs_fs_unlock();
     if (err == -6) {
         t_writestring("mkfs: partition too small for FAT32 (need >= 32 MiB)\n");
         return;
@@ -307,8 +309,10 @@ int admin_mkfs(const char *dev_path, const char *fstype)
     t_dec(sectors / 2048u);
     t_writestring(ext2 ? " MiB) as ext2...\n" : " MiB) as FAT32...\n");
 
+    vfs_fs_lock();
     int err = ext2 ? ext2_mkfs(drive, lba, sectors)
                    : fat32_mkfs(drive, lba, sectors);
+    vfs_fs_unlock();
     if (err == -6) { t_writestring("mkfs: partition too small\n"); return err; }
     if (err)       { t_writestring("mkfs: I/O error\n");           return err; }
     t_writestring("Done.  Mount with: mount ");
@@ -339,7 +343,9 @@ static void cmd_isols(int argc, char **argv)
     uint8_t drive = (uint8_t)parse_uint(argv[1]);
     const char *path = (argc >= 3) ? argv[2] : "/";
 
+    vfs_fs_lock();
     int err = iso9660_ls(drive, path);
+    vfs_fs_unlock();
     if (err == -2)
         t_writestring("isols: path not found or not ISO9660\n");
     else if (err)

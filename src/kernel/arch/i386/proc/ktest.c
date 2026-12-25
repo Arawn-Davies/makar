@@ -2900,6 +2900,64 @@ static void test_preempt(void)
 }
 
 /* ---------------------------------------------------------------------------
+ * Suite: disk sharing
+ *
+ * The file systems read through shared sector buffers, so everything that
+ * touches one needs the disk lock.  vfs_stat once went without, and programs
+ * started at the same time got directory entries in the middle of their code.
+ * ------------------------------------------------------------------------- */
+static volatile int stat_run;
+
+static void test_disk_stat_loop(void)
+{
+    vfs_stat_info_t st;
+    while (stat_run)
+        vfs_stat("/apps/sh.elf", &st);
+    task_exit();
+}
+
+static uint32_t file_sum(const char *path, uint8_t *buf, uint32_t size)
+{
+    uint32_t got = 0, h = 0;
+    if (vfs_read_file(path, buf, size, &got) != 0 || got != size)
+        return 0;
+    for (uint32_t i = 0; i < got; i++)
+        h = (h << 5 | h >> 27) ^ buf[i];
+    return h;
+}
+
+static void test_disk_sharing(void)
+{
+    ktest_begin("disk_sharing", "file reads stay intact while another task uses the disk");
+
+    static const char path[] = "/apps/sh.elf";
+    vfs_stat_info_t st;
+    if (vfs_stat(path, &st) != 0) {
+        Serial_WriteString("[ktest] disk_sharing: no /apps, skipping\n");
+        ktest_summary();
+        return;
+    }
+    uint8_t *buf = (uint8_t *)kmalloc(st.size);
+    KTEST_ASSERT(buf != NULL);
+    if (!buf) { ktest_summary(); return; }
+    uint32_t want = file_sum(path, buf, st.size);
+
+    stat_run = 1;
+    task_t *t = task_create("disk_stat", test_disk_stat_loop);
+    int bad = 0;
+    for (int i = 0; i < 40; i++)
+        bad += file_sum(path, buf, st.size) != want;
+    stat_run = 0;
+    for (int i = 0; i < 256 && t && t->state != TASK_DEAD; i++)
+        task_yield();
+
+    KTEST_ASSERT(t && t->state == TASK_DEAD);
+    KTEST_ASSERT(bad == 0);
+    kfree(buf);
+    ktest_summary();
+}
+
+/* ---------------------------------------------------------------------------
  * Suite: GDT
  *
  * Verifies that the GDT segment descriptors ring-3 entry depends on are
@@ -3979,6 +4037,10 @@ int ktest_run_all(void)
     total_pass += ktest_pass_count;
     total_fail += ktest_fail_count;
 
+    test_disk_sharing();
+    total_pass += ktest_pass_count;
+    total_fail += ktest_fail_count;
+
     test_gdt();
     total_pass += ktest_pass_count;
     total_fail += ktest_fail_count;
@@ -4145,6 +4207,7 @@ void ktest_bg_task(void)
     RUN(test_fd_table);
     RUN(test_signal);
     RUN(test_preempt);
+    RUN(test_disk_sharing);
     RUN(test_gdt);
     RUN(test_ring3_prereqs);
     RUN(test_idt);

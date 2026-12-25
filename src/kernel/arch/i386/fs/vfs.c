@@ -560,11 +560,13 @@ static int backend_complete(vfs_mount_t *m, const char *p, const char *pre,
 
 static void backend_unmount(vfs_backend_t b)
 {
+    vfs_fs_lock();
     switch (b) {
     case VFS_BACKEND_EXT2:  ext2_unmount(); break;
     case VFS_BACKEND_FAT32: fat32_unmount(); break;
     default: break;   /* in-RAM + read-only backends have nothing to flush */
     }
+    vfs_fs_unlock();
 }
 
 /* -------------------------------------------------------------------------
@@ -939,7 +941,7 @@ void vfs_ensure_root_home(void)
  * Mount/umount/mkdir-mountpoint user API (unchanged semantics)
  * ---------------------------------------------------------------------- */
 
-int vfs_mount_hd(uint8_t drive, uint32_t lba, const char *name, int *out_fs)
+static int mount_hd_locked(uint8_t drive, uint32_t lba, const char *name, int *out_fs)
 {
     if (!name || !*name) return -1;
     for (const char *q = name; *q; q++) if (*q == '/') return -1;
@@ -962,6 +964,14 @@ int vfs_mount_hd(uint8_t drive, uint32_t lba, const char *name, int *out_fs)
     apply_cwd_fixup(fixup_cwd_mounted, s_mounts[mi].mountpoint);
     if (out_fs) *out_fs = (b == VFS_BACKEND_EXT2) ? 2 : 1;   /* legacy enum */
     return 0;
+}
+
+int vfs_mount_hd(uint8_t drive, uint32_t lba, const char *name, int *out_fs)
+{
+    vfs_fs_lock();
+    int r = mount_hd_locked(drive, lba, name, out_fs);
+    vfs_fs_unlock();
+    return r;
 }
 
 int vfs_make_mountpoint(const char *name)
@@ -1045,9 +1055,12 @@ int vfs_statfs(uint32_t *total_kb, uint32_t *free_kb)
 {
     for (int i = 0; i < s_nmounts; i++) {
         if (s_mounts[i].mountpoint[0] == '/' && s_mounts[i].mountpoint[1] == '\0') {
-            if (s_mounts[i].backend == VFS_BACKEND_EXT2)
-                return ext2_statfs(total_kb, free_kb);
-            return -1;
+            if (s_mounts[i].backend != VFS_BACKEND_EXT2)
+                return -1;
+            vfs_fs_lock();
+            int r = ext2_statfs(total_kb, free_kb);
+            vfs_fs_unlock();
+            return r;
         }
     }
     return -1;
@@ -1429,13 +1442,16 @@ int vfs_rename(const char *old_path, const char *new_path)
     if (s_mounts[oi].backend != s_mounts[ni].backend) return -1;
     pagecache_invalidate(old_abs);
     pagecache_invalidate(new_abs);
+    int r = -1;
+    vfs_fs_lock();
     if (s_mounts[oi].backend == VFS_BACKEND_EXT2)
-        return ext2_file_exists(old_drv) ? ext2_rename_file(old_drv, new_drv)
-                                          : ext2_rename_dir(old_drv, new_drv);
-    if (s_mounts[oi].backend == VFS_BACKEND_FAT32)
-        return fat32_file_exists(old_drv) ? fat32_rename_file(old_drv, new_drv)
-                                           : fat32_rename_dir(old_drv, new_drv);
-    return -1;
+        r = ext2_file_exists(old_drv) ? ext2_rename_file(old_drv, new_drv)
+                                      : ext2_rename_dir(old_drv, new_drv);
+    else if (s_mounts[oi].backend == VFS_BACKEND_FAT32)
+        r = fat32_file_exists(old_drv) ? fat32_rename_file(old_drv, new_drv)
+                                       : fat32_rename_dir(old_drv, new_drv);
+    vfs_fs_unlock();
+    return r;
 }
 
 int vfs_file_exists(const char *path)
@@ -1481,13 +1497,16 @@ int vfs_stat(const char *path, vfs_stat_info_t *out)
     switch (m->backend) {
     case VFS_BACKEND_EXT2: {
         uint32_t sz = 0; int isdir = 0;
-        if (ext2_stat(drv, &sz, &isdir) != 0) return -1;
+        vfs_fs_lock();
+        int rc = ext2_stat(drv, &sz, &isdir);
+        vfs_fs_unlock();
+        if (rc != 0) return -1;
         out->size = sz; out->kind = isdir ? VFS_STAT_DIR : VFS_STAT_FILE;
         return 0;
     }
     case VFS_BACKEND_FAT32: {
         uint32_t sz = 0;
-        if (fat32_read_file(drv, NULL, 0xFFFFFFFFu, &sz) == 0) {
+        if (backend_read_file(m, drv, NULL, 0xFFFFFFFFu, &sz) == 0) {
             out->size = sz; out->kind = VFS_STAT_FILE; return 0;
         }
         if (backend_complete(m, drv, "", stat_dir_cb, NULL) != 0) return -1;
@@ -1495,7 +1514,7 @@ int vfs_stat(const char *path, vfs_stat_info_t *out)
     }
     case VFS_BACKEND_ISO9660: {
         uint32_t sz = 0;
-        if (iso9660_read_file(m->drive, drv, NULL, 0xFFFFFFFFu, &sz) == 0) {
+        if (backend_read_file(m, drv, NULL, 0xFFFFFFFFu, &sz) == 0) {
             out->size = sz; out->kind = VFS_STAT_FILE; return 0;
         }
         if (backend_complete(m, drv, "", stat_dir_cb, NULL) != 0) return -1;

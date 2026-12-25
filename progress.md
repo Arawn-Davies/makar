@@ -199,4 +199,5 @@ Chosen over newlib / an own-libc / an own dynamic linker.  Plan:
 - [x] **T69** — Faults the SSH port brought out:
   - virtio-net overwrote a frame the card had not sent yet; it has 32 transmit slots now. Test: `./run.sh nettest`.
   - Printing while the resolution changed could panic without end. Test: ktest `vesa_resolution`.
+  - `stat`, `rename`, `mount` and the installer used the file systems without the disk lock, so a program started at the same time could be loaded with parts of a directory in it. Test: ktest `disk_sharing`.
 - [ ] **T36** — Compile against musl inside Makar, and publish the toolchain → GHCR (parked)

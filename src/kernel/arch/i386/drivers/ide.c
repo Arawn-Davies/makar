@@ -970,7 +970,7 @@ int ide_atapi_capacity(uint8_t drive_num, uint32_t *out_sectors,
  * Returns -2 if the drive is not ATAPI.
  * Returns  1 on a protocol-level error (drive busy / error bit).
  * ---------------------------------------------------------------------- */
-int ide_eject_atapi(uint8_t drive_num)
+static int eject_locked(uint8_t drive_num)
 {
     if (drive_num >= IDE_MAX_DRIVES || !drives[drive_num].present)
         return -1;
@@ -1018,6 +1018,14 @@ int ide_eject_atapi(uint8_t drive_num)
     ide_poll(ch, 0);
 
     return 0;
+}
+
+int ide_eject_atapi(uint8_t drive_num)
+{
+    ide_lock();
+    int r = eject_locked(drive_num);
+    ide_unlock();
+    return r;
 }
 
 /* -------------------------------------------------------------------------

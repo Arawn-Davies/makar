@@ -2659,13 +2659,8 @@ static void syscall_run(registers_t *regs)
         if (!task_is_admin(NULL)) { regs->eax = (uint32_t)-1; break; }
         int   cmd = (int)regs->ebx;
         void *ptr = (void *)(uintptr_t)regs->ecx;
-        /* NOTE: the install engine runs WITHOUT the FS big-lock held across the
-         * step.  Holding vfs_fs_lock across a whole begin/step (the engine is
-         * preemptible) stalled the copy, so we keep the v0.10.0 behaviour: the
-         * engine's direct backend calls go unlocked.  The remaining race is the
-         * installer's iso9660 read vs. another task's iso9660 read on the shared
-         * sector scratch -- low severity (read/read, contained), to be closed in
-         * the preemption phase by per-op locking of the engine's backend calls. */
+        /* The engine takes the disk lock file by file.  Holding it across a whole
+         * step stalled everything else that uses a disk. */
         if      (cmd == 0) regs->eax = (uint32_t)install_exec_begin((const install_params_t *)ptr);
         else if (cmd == 1) regs->eax = (uint32_t)install_exec_step((install_progress_t *)ptr);
         else if (cmd == 2) regs->eax = (uint32_t)install_exec_finish((const install_params_t *)ptr);

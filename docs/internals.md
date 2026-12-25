@@ -368,7 +368,9 @@ demand-fault-in — no longer blocks every other task until it yields.
 The shared mutable kernel state this exposes is each protected by a `cli` lock:
 the kernel heap, the PMM buddy lists, the task pool (`task_create`/`task_fork`),
 the recursive FS disk big-lock, the page cache, and the lwIP net big-lock (lwIP
-is NO_SYS / non-reentrant). `schedule()` and `task_exit` already `irq_save`.
+is NO_SYS / non-reentrant). The file systems read through shared sector buffers,
+so any call into ext2, FAT32 or ISO9660 needs `vfs_fs_lock()` around it, even
+one that only looks a file up. `schedule()` and `task_exit` already `irq_save`.
 Beyond those, a section that must stay atomic without masking interrupts calls
 `preempt_disable()`/`preempt_enable()`, a counter the timer consults
 (`sched_can_preempt()`) before yielding. Residual *non-corruption* glitches

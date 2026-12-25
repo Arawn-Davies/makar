@@ -568,16 +568,36 @@ static void wr64(uint8_t *b, int off, uint64_t v)
 static int g_root_fs;    /* ROOTFS_EXT2 / ROOTFS_FAT32 (selected backend)    */
 static uint8_t g_cd;     /* CD-ROM IDE drive index                          */
 
+/* These go past the VFS, so they take its disk lock themselves: other tasks keep
+ * running programs off the CD during an install, and the file systems' sector
+ * buffers are shared.  One file at a time, to let those tasks in between. */
 static int rfs_mkdir(const char *p)
-{ return (g_root_fs == ROOTFS_EXT2) ? ext2_mkdir(p) : fat32_mkdir(p); }
+{
+    vfs_fs_lock();
+    int r = (g_root_fs == ROOTFS_EXT2) ? ext2_mkdir(p) : fat32_mkdir(p);
+    vfs_fs_unlock();
+    return r;
+}
 static int rfs_write(const char *p, const void *b, uint32_t n)
-{ return (g_root_fs == ROOTFS_EXT2) ? ext2_write_file(p, b, n)
-                                    : fat32_write_file(p, b, n); }
+{
+    vfs_fs_lock();
+    int r = (g_root_fs == ROOTFS_EXT2) ? ext2_write_file(p, b, n)
+                                       : fat32_write_file(p, b, n);
+    vfs_fs_unlock();
+    return r;
+}
+static int cd_read(const char *src, uint32_t *sz)
+{
+    vfs_fs_lock();
+    int r = iso9660_read_file(g_cd, src, s_filebuf, INST_MAX_FILE_SIZE, sz);
+    vfs_fs_unlock();
+    return r;
+}
 
 static int copy_file(const char *src, const char *dst)
 {
     uint32_t sz = 0;
-    if (iso9660_read_file(g_cd, src, s_filebuf, INST_MAX_FILE_SIZE, &sz) != 0)
+    if (cd_read(src, &sz) != 0)
         return -1;
     if (rfs_write(dst, s_filebuf, sz) != 0)
         return -2;
@@ -595,7 +615,7 @@ static void copy_one(const char *src, const char *dst)
     const char *tail = " ... ";
     while (*tail) line[o++] = *tail++;
     uint32_t sz = 0;
-    if (iso9660_read_file(g_cd, src, s_filebuf, INST_MAX_FILE_SIZE, &sz) != 0) {
+    if (cd_read(src, &sz) != 0) {
         const char *e = "(skip)"; while (*e) line[o++] = *e++; line[o] = '\0';
         tui_log(line); return;
     }
@@ -979,6 +999,15 @@ static int         s_gui_ntrees, s_gui_tree_i, s_gui_ent_i;
 static uint32_t    s_gui_files, s_gui_total;
 static char        s_gui_dir[PATH_MAX_];
 
+/* Collect the entries of CD directory `dir` in s_ents. */
+static void cd_list(const char *dir)
+{
+    s_nents = 0;
+    vfs_fs_lock();
+    iso9660_complete(g_cd, dir, "", enum_cb, NULL);
+    vfs_fs_unlock();
+}
+
 /* Count files across all selected trees up-front, so the copy phase can report
  * an accurate percentage.  A pure directory walk (no file reads), so it's cheap
  * relative to the copy itself; uses the shared BFS scratch (s_copyq/s_ents). */
@@ -992,8 +1021,7 @@ static uint32_t install_count_files(void)
             char dir[PATH_MAX_];
             strncpy(dir, q_pop(), PATH_MAX_ - 1);
             dir[PATH_MAX_ - 1] = '\0';
-            s_nents = 0;
-            iso9660_complete(g_cd, dir, "", enum_cb, NULL);
+            cd_list(dir);
             for (int i = 0; i < s_nents; i++) {
                 if (!s_ents[i].is_dir) { total++; continue; }
                 char child[PATH_MAX_]; int co = 0;
@@ -1014,10 +1042,8 @@ static uint32_t install_count_files(void)
  * here lets the timer preempt on its fixed schedule, so the compositor and
  * other tasks keep running at full frame rate while files copy in the
  * background.  The shared state this path touches is made safe for that: the
- * heap is irq-guarded and the IDE controller is behind a lock.  (The FS
- * scratch buffers are only safe because the engine is the sole disk-FS user
- * during an install; concurrent FS from another task is the remaining gap,
- * tracked for the full preemptive-kernel pass.) */
+ * heap is irq-guarded, and the IDE controller and the file systems are each
+ * behind a lock. */
 static inline void inst_preempt_on(void) { __asm__ volatile("sti"); }
 
 int install_exec_begin(const install_params_t *p)
@@ -1041,7 +1067,7 @@ int install_exec_begin(const install_params_t *p)
 
     /* limine MBR. */
     uint32_t sys_sz = 0;
-    if (iso9660_read_file(g_cd, LIMINE_HDD_ISO_PATH, s_filebuf, INST_MAX_FILE_SIZE, &sys_sz) != 0
+    if (cd_read(LIMINE_HDD_ISO_PATH, &sys_sz) != 0
         || sys_sz <= 512) return -8;
     if (limine_install_mbr(p->drive, s_filebuf, sys_sz) != 0) return -9;
 
@@ -1092,8 +1118,7 @@ int install_exec_step(install_progress_t *prog)
             if (!q_empty()) {
                 strncpy(s_gui_dir, q_pop(), PATH_MAX_ - 1);
                 s_gui_dir[PATH_MAX_ - 1] = '\0';
-                s_nents = 0;
-                iso9660_complete(g_cd, s_gui_dir, "", enum_cb, NULL);
+                cd_list(s_gui_dir);
                 s_gui_ent_i = 0;
                 continue;
             }
