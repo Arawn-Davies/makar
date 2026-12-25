@@ -307,16 +307,29 @@
 #define SYS_RENAMEAT2        353
 #define SYS_CLOCK_GETTIME64  403
 
-/* BSD sockets (subset) -- TCP/IPv4 over the in-kernel lwIP stack.  The kernel
- * owns the TCP/IP stack; userspace owns the protocols above it (HTTP, TLS) and
- * reaches the wire through these.  read()/write()/close() operate on the socket
- * fd directly (Linux-uniform), so only create + connect + DNS need calls of
- * their own.  socket and connect use the direct Linux i386 numbers.  DNS
- * resolution lives in the kernel (lwIP) -- no userspace resolver yet -- so
- * resolve is a syscall, not a libc routine. */
-#define SYS_SOCKET          359 /* int socket(int domain, int type, int proto) -> fd */
-#define SYS_GETRANDOM       355 /* ssize_t getrandom(void *buf, size_t len, unsigned flags) */
-#define SYS_CONNECT         362 /* int connect(int fd, const struct sockaddr_in*, int len) */
+#define SYS_GETRANDOM        355 /* ssize_t getrandom(void *buf, size_t len, unsigned flags) */
+
+/* Sockets: TCP and UDP over IPv4 (proc/syscall_socket.c).  The kernel owns the
+ * TCP/IP stack; programs own the protocols above it (HTTP, TLS, SSH).  read(),
+ * write(), close() and poll() work on a socket like on any descriptor. */
+#define SYS_SOCKETCALL       102 /* the calls below, by index and argument array */
+#define SYS_SOCKET           359 /* int socket(int domain, int type, int proto) -> fd */
+#define SYS_SOCKETPAIR       360
+#define SYS_BIND             361
+#define SYS_CONNECT          362 /* int connect(int fd, const struct sockaddr_in*, int len) */
+#define SYS_LISTEN           363
+#define SYS_ACCEPT4          364
+#define SYS_GETSOCKOPT       365
+#define SYS_SETSOCKOPT       366
+#define SYS_GETSOCKNAME      367
+#define SYS_GETPEERNAME      368
+#define SYS_SENDTO           369
+#define SYS_SENDMSG          370
+#define SYS_RECVFROM         371
+#define SYS_RECVMSG          372
+#define SYS_SOCK_SHUTDOWN    373 /* shutdown(2); SYS_SHUTDOWN turns the machine off */
+/* Name lookup for programs without a resolver of their own; musl has one and
+ * finds the server in /etc/resolv.conf. */
 #define SYS_NET_RESOLVE     1282 /* int net_resolve(const char *host, unsigned char ip[4]) */
 
 /* System clipboard -- one kernel-held byte buffer shared by every task, so

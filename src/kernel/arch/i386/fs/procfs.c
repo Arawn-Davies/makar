@@ -14,6 +14,7 @@
 #include <kernel/video.h>   /* video_active() -> bound GPU driver name */
 #include <kernel/pci.h>     /* identify the actual PCI display device       */
 #include <kernel/netdev.h>  /* netdev_present()/netdev_name() -> NIC driver */
+#include <kernel/net_lwip.h>
 #include <kernel/rtc.h>     /* CMOS RTC reader for /proc/rtc */
 #include <string.h>
 #include <stdio.h>
@@ -33,6 +34,7 @@ typedef enum {
     PROC_TASKS,
     PROC_UNAME,
     PROC_RTC,
+    PROC_RESOLV,
 } procfs_id_t;
 
 typedef struct {
@@ -46,6 +48,7 @@ static const procfs_entry_t s_entries[] = {
     { "tasks",   PROC_TASKS   },
     { "uname",   PROC_UNAME   },
     { "rtc",     PROC_RTC     },
+    { "resolv.conf", PROC_RESOLV },
     { NULL,      PROC_NONE    },
 };
 
@@ -363,6 +366,21 @@ static void render_uname(pf_writer_t *w)
     pf_puts(w, " (100 Hz)\n");
 }
 
+/* The DNS server in use, for libc's resolver.  The VFS shows this as
+ * /etc/resolv.conf unless there is a real one. */
+static void render_resolv(pf_writer_t *w)
+{
+    uint8_t ip[4];
+    if (net_lwip_dns_server(ip) != 0)
+        return;
+    pf_puts(w, "nameserver ");
+    for (int i = 0; i < 4; i++) {
+        if (i) pf_putc(w, '.');
+        pf_putu(w, ip[i]);
+    }
+    pf_putc(w, '\n');
+}
+
 /* -------------------------------------------------------------------------
  * Public API
  * ---------------------------------------------------------------------- */
@@ -388,6 +406,7 @@ int procfs_read_file(const char *path, void *buf, uint32_t bufsz,
     case PROC_TASKS:   render_tasks(&w);   break;
     case PROC_UNAME:   render_uname(&w);   break;
     case PROC_RTC:     render_rtc(&w);     break;
+    case PROC_RESOLV:  render_resolv(&w);  break;
     default: break;
     }
 

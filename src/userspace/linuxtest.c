@@ -424,6 +424,112 @@ static void test_pty(void)
     check(up && st == 1, "closing the terminal sends SIGHUP");
 }
 
+static struct sockaddr_in loopback(int port)
+{
+    struct sockaddr_in sa;
+    char *p = (char *)&sa;
+    for (unsigned i = 0; i < sizeof sa; i++) p[i] = 0;
+    sa.sin_family = AF_INET;
+    sa.sin_port   = mk_htons((unsigned short)port);
+    sa.sin_addr.s_addr = 0x0100007Fu;       /* 127.0.0.1 */
+    return sa;
+}
+
+static int same(const char *a, const char *b, int n)
+{
+    while (n > 0 && *a == *b) { a++; b++; n--; }
+    return n <= 0;
+}
+
+static void test_sockets(void)
+{
+    char b[64];
+    int err = 0, len = sizeof err;
+    struct { int fd; short events, revents; } pf;
+
+    int l = sys_socket(AF_INET, SOCK_STREAM, 0);
+    if (l == -100) {                        /* -ENETDOWN */
+        sys_write_serial("linuxtest: no network, sockets skipped\n", 39);
+        return;
+    }
+    struct sockaddr_in sa = loopback(2222), peer;
+    check(sys_bind(l, &sa, sizeof sa) == 0 && sys_listen(l, 4) == 0, "bind and listen");
+    sys_fcntl(l, F_SETFL, O_NONBLOCK);
+    check(sys_accept4(l, 0, 0, 0) == -EAGAIN, "non-blocking accept");
+    sys_fcntl(l, F_SETFL, 0);
+    int l2 = sys_socket(AF_INET, SOCK_STREAM, 0);
+    check(sys_bind(l2, &sa, sizeof sa) == 0 ? sys_listen(l2, 4) == -98 : 1,
+          "a port has one listener");
+    sys_close(l2);
+
+    int pid = sys_fork();
+    if (pid == 0) {
+        static char big[1000];
+        int c = sys_socket(AF_INET, SOCK_STREAM, 0);
+        if (sys_connect(c, &sa, sizeof sa) != 0) sys_exit(1);
+        sys_write(c, "ping", 4);
+        if (sys_read(c, b, sizeof b) != 4 || !same(b, "pong", 4)) sys_exit(2);
+        /* More than the socket buffers hold, to a reader that starts late. */
+        for (int i = 0; i < 200; i++)
+            for (int off = 0; off < 1000; ) {
+                for (int k = 0; k < 1000; k++) big[k] = (char)(i + k);
+                long n = sys_write(c, big + off, 1000u - (unsigned)off);
+                if (n <= 0) sys_exit(3);
+                off += (int)n;
+            }
+        syscall2(SYS_SOCK_SHUTDOWN, c, 1);
+        sys_exit(sys_read(c, b, 4) == 3 && sys_read(c, b, 4) == 0 ? 0 : 4);
+    }
+    len = sizeof peer;
+    int s = sys_accept4(l, &peer, &len, 0);
+    check(s >= 0 && len == sizeof peer && peer.sin_addr.s_addr == 0x0100007Fu,
+          "accept reports the peer");
+    check(sys_read(s, b, sizeof b) == 4 && same(b, "ping", 4), "read from a client");
+    sys_write(s, "pong", 4);
+    syscall2(SYS_NANOSLEEP, (long)&(struct timespec){ 0, 300000000 }, 0);
+    long total = 0, n;
+    int good = 1;
+    while ((n = sys_read(s, b, sizeof b)) > 0)
+        for (long i = 0; i < n; i++, total++)
+            if (b[i] != (char)(total / 1000 + total % 1000)) good = 0;
+    check(n == 0 && total == 200000 && good, "200 KB arrive in order, then EOF");
+    check(sys_write(s, "end", 3) == 3, "write after the peer has shut down");
+    sys_close(s);
+    int st = -1;
+    sys_wait4(pid, &st, 0);
+    check(st == 0, "client side of the connection");
+    sys_close(l);
+
+    /* Nobody listens there now. */
+    int c = sys_socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    int r = sys_connect(c, &sa, sizeof sa);
+    check(r == -115 || r == -111, "non-blocking connect");
+    pf.fd = c; pf.events = 4; pf.revents = 0;
+    syscall3(SYS_POLL, (long)&pf, 1, 5000);
+    len = sizeof err;
+    sys_getsockopt(c, SOL_SOCKET, SO_ERROR, &err, &len);
+    check(r == -111 || ((pf.revents & 4) && err == 111), "a refused connection is reported");
+    sys_close(c);
+
+    int u1 = sys_socket(AF_INET, SOCK_DGRAM, 0), u2 = sys_socket(AF_INET, SOCK_DGRAM, 0);
+    sa = loopback(0);
+    sys_bind(u1, &sa, sizeof sa);
+    len = sizeof sa;
+    syscall3(SYS_GETSOCKNAME, u1, (long)&sa, (long)&len);
+    check(sa.sin_port != 0, "bind to port 0 picks one");
+    check(sys_connect(u2, &sa, sizeof sa) == 0 && sys_write(u2, "one", 3) == 3 &&
+          sys_write(u2, "three", 5) == 5, "send datagrams");
+    sys_sock_timeout(u1, 1);
+    check(sys_read(u1, b, sizeof b) == 3 && sys_read(u1, b, 2) == 2, "datagrams keep their bounds");
+    check(sys_read(u1, b, sizeof b) == -EAGAIN, "SO_RCVTIMEO");
+    sys_close(u1);
+    sys_close(u2);
+
+    int f = sys_open("/etc/resolv.conf", O_RDONLY);
+    check(f >= 0 && sys_read(f, b, 11) == 11 && same(b, "nameserver ", 11), "/etc/resolv.conf");
+    sys_close(f);
+}
+
 int main(int argc, char **argv, char **envp)
 {
     if (argc == 2 && str_eq(argv[1], "cat")) {
@@ -439,6 +545,7 @@ int main(int argc, char **argv, char **envp)
     test_files();
     test_process();
     test_pty();
+    test_sockets();
     check(deep_stack(200) == 1, "stack grows to 800 KiB");
     return g_fail;
 }

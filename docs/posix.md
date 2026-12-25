@@ -39,7 +39,7 @@ It does not currently support:
 - file ownership or permissions (tasks have user and group ids)
 - job-control terminal ownership (process groups and sessions exist)
 - pthreads or clone-style user threads
-- listening sockets
+- IPv6 and Unix-domain sockets
 - a supported in-place JIT (`tcc -run`-style) execution model — TCC compiles to
   files and `exec`s them instead
 - stopping and resuming jobs (Ctrl-Z)

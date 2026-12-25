@@ -109,7 +109,6 @@ static const uarg_t s_uargs[] = {
     { SYS_STAT,          R_CX, U_OUT, R_FIXED, 0, sizeof(struct stat) },
     { SYS_FSTAT,         R_CX, U_OUT, R_FIXED, 0, sizeof(struct stat) },
     { SYS_GETRANDOM,     R_BX, U_OUT, R_CX,    0, 1 },
-    { SYS_CONNECT,       R_CX, U_IN,  R_FIXED, 0, sizeof(struct sockaddr_in) },
 
     { SYS_READDIR,       R_BX, U_STR, R_FIXED, 0, 0 },
     { SYS_READDIR,       R_DX, U_OUT, R_FIXED, 0, sizeof(struct dirent) },

@@ -134,16 +134,8 @@ Networking now has a first monolithic lwIP path over `netdev` with virtio-net
 working in the default QEMU slirp setup. `maknetcfg.elf` can show `eth0`, run
 DHCP release/renew, and flush lwIP DNS cache state.
 
-The likely next path is:
-
-1. expose enough lwIP raw/socket-shaped helpers for small userspace tools
-2. add `ping`
-3. add DNS lookup plumbing for user commands
-4. build `wget-lite`
-5. add more virtual NIC backends such as RTL8139, e1000, and PCNet
-
-This should come after the hosted userspace and filesystem paths are less
-volatile.
+Programs have TCP and UDP sockets, as clients and servers. Next: `ping`,
+Unix-domain sockets, and IPv6.
 
 ### Makar and Medli Interop
 

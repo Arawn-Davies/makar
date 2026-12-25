@@ -58,6 +58,25 @@ The section also covers ICMP echo (`ping` to the live gateway, asserted; to
 name informational), and `wget` (an HTTP GET against a slirp `guestfwd` HTTP
 fixture).  Peer addresses are derived from the live netif, not hardcoded.
 
+## Sockets
+
+`net/ksock.c` provides TCP and UDP sockets over IPv4 on lwIP's raw API, and
+`proc/syscall_socket.c` the BSD calls on top of it: clients and servers,
+blocking and non-blocking, with `poll`/`select`, `SO_RCVTIMEO`/`SO_SNDTIMEO`,
+`SO_KEEPALIVE` and `TCP_NODELAY`. There are 32 sockets in all, and 8 connections
+may wait for `accept`. Ports below 1024 need uid 0.
+
+`127.0.0.1` and the machine's own address work, but only when there is a NIC.
+IPv6, Unix-domain sockets and `socketpair` don't exist.
+
+A socket keeps up to 64 KiB of unread data; after that the sender has to wait.
+
+Programs built with musl look names up themselves, asking the server in
+`/etc/resolv.conf`. Unless you create that file, the VFS shows
+`/proc/resolv.conf` in its place, which names the server DHCP gave us.
+
+`linuxtest.elf` tests sockets over the loopback address.
+
 ## DNS, ping, and HTTP (wget / unzip)
 
 The lwIP stack exposes a small client surface:
@@ -128,9 +147,8 @@ DHCP state `released` with no assigned address (`0.0.0.0`) until a renew —
 matching the normal DHCP-release model.
 
 `renew` clears the released state and restarts DHCP with a fresh DISCOVER,
-waiting briefly for a lease. If none arrives, Makar drops `eth0` onto its static
-QEMU slirp fallback so the interface is usable again in the default virtualized
-setup:
+waiting briefly for a lease. If none arrives within a second, `eth0` uses the
+address that suits QEMU's user networking, while DHCP keeps trying:
 
 ```text
 IPv4: 10.0.2.15/24
@@ -163,7 +181,6 @@ config is applied to the running interface only).
 
 Networking is still early:
 
-- there is no POSIX socket API yet
 - `ping`, `wget-lite`, `ftp`, and `telnet` are not implemented yet
 - only one active `netdev` is selected
-- DHCP is best-effort with deterministic static fallback for QEMU slirp
+- no IPv6, and no check that nobody else uses the address DHCP gave us

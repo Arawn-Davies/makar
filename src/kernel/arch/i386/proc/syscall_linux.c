@@ -946,6 +946,14 @@ long syscall_linux(registers_t *regs)
     case SYS_PIPE2:       return do_pipe2(regs, a, b);
 
     case SYS_MADVISE:     return 0;             /* only ever a hint */
+
+    case SYS_SOCKETCALL:  case SYS_SOCKET:      case SYS_SOCKETPAIR:
+    case SYS_BIND:        case SYS_CONNECT:     case SYS_LISTEN:
+    case SYS_ACCEPT4:     case SYS_GETSOCKOPT:  case SYS_SETSOCKOPT:
+    case SYS_GETSOCKNAME: case SYS_GETPEERNAME: case SYS_SENDTO:
+    case SYS_SENDMSG:     case SYS_RECVFROM:    case SYS_RECVMSG:
+    case SYS_SOCK_SHUTDOWN:
+        return syscall_socket(regs);
     default:              return -ENOSYS;
     }
 }

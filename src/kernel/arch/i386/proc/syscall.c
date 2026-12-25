@@ -394,7 +394,8 @@ static long syscall_fd_write(int fd, const char *buf, uint32_t len)
         }
         return (long)written;
     } else if (e->kind == FD_KIND_SOCKET) {
-        return ksock_send(e->sock_id, buf, len);
+        return ksock_send(e->sock_id, buf, len, NULL,
+                          (e->flags & FD_FLAG_NONBLOCK) ? KSOCK_NONBLOCK : 0);
     } else if (e->kind == FD_KIND_PTY) {
         return tty_write(e, buf, len);
     }
@@ -865,10 +866,8 @@ static void syscall_run(registers_t *regs)
                 task_yield();
             }
         } else if (e->kind == FD_KIND_SOCKET) {
-            /* TCP socket: ksock_recv blocks (bounded) for >=1 byte; returns
-             * 0 on a clean remote close (read() EOF), -1 on error. */
-            long r = ksock_recv(e->sock_id, buf, len);
-            regs->eax = (uint32_t)r;
+            regs->eax = (uint32_t)ksock_recv(e->sock_id, buf, len, NULL,
+                          (e->flags & FD_FLAG_NONBLOCK) ? KSOCK_NONBLOCK : 0);
         } else if (e->kind == FD_KIND_DIR) {
             regs->eax = (uint32_t)-21;  /* -EISDIR */
         } else {
@@ -2352,54 +2351,6 @@ static void syscall_run(registers_t *regs)
         int wr = vfs_write_file(outpath, body, len);
         kfree(body);
         regs->eax = (wr == 0) ? len : (uint32_t)-2;
-        break;
-    }
-
-    /* ------------------------------------------------------------------
-     * SYS_SOCKET(359): create a TCP/IPv4 socket -> fd.
-     * EBX = domain (AF_INET), ECX = type (SOCK_STREAM), EDX = protocol.
-     * Allocates a ksock + a FD_KIND_SOCKET fd; read/write/close then work on
-     * the fd directly.  Returns the fd, or -1 (bad args / pool or fd full).
-     * ------------------------------------------------------------------ */
-    case SYS_SOCKET: {
-        int domain = (int)regs->ebx;
-        int type   = (int)regs->ecx;
-        task_t *cur = task_current();
-        if (!cur || !cur->fd_table) { regs->eax = (uint32_t)-1; break; }
-        if (domain != AF_INET || type != SOCK_STREAM) { regs->eax = (uint32_t)-1; break; }
-        int sid = ksock_open();
-        if (sid < 0) { regs->eax = (uint32_t)-1; break; }
-        int fd = fd_alloc(cur->fd_table);
-        if (fd < 0) { ksock_close(sid); regs->eax = (uint32_t)-1; break; }  /* EMFILE */
-        fd_entry_t *e = cur->fd_table->slots[fd];
-        memset(e, 0, sizeof(*e));
-        e->kind    = FD_KIND_SOCKET;
-        e->sock_id = sid;
-        regs->eax  = (uint32_t)fd;
-        break;
-    }
-
-    /* ------------------------------------------------------------------
-     * SYS_CONNECT(362): connect a socket fd to an address.
-     * EBX = fd, ECX = const struct sockaddr_in* (user ptr), EDX = addrlen.
-     * Blocks (yielding) until connected.  Returns 0 on success, -1 on error.
-     * ------------------------------------------------------------------ */
-    case SYS_CONNECT: {
-        int fd = (int)regs->ebx;
-        const struct sockaddr_in *sa =
-            (const struct sockaddr_in *)(uintptr_t)regs->ecx;
-        task_t     *cur = task_current();
-        fd_entry_t *e   = fd_get(cur ? cur->fd_table : NULL, fd);
-        if (!e || e->kind != FD_KIND_SOCKET || !sa) { regs->eax = (uint32_t)-1; break; }
-        if (sa->sin_family != AF_INET) { regs->eax = (uint32_t)-1; break; }
-        /* sin_addr is network byte order: on little-endian x86 the in-memory
-         * octet order [a,b,c,d] reads back as byte i = (s_addr >> 8*i). */
-        unsigned int a = sa->sin_addr.s_addr;
-        uint8_t ip[4] = { (uint8_t)(a & 0xff), (uint8_t)((a >> 8) & 0xff),
-                          (uint8_t)((a >> 16) & 0xff), (uint8_t)((a >> 24) & 0xff) };
-        unsigned short np = sa->sin_port;            /* network order */
-        uint16_t port = (uint16_t)(((np & 0xff) << 8) | ((np >> 8) & 0xff));  /* ntohs */
-        regs->eax = (uint32_t)ksock_connect(e->sock_id, ip, port);
         break;
     }
 

@@ -26,6 +26,7 @@ int net_lwip_resolve(const char *host, uint8_t ip_out[4], uint32_t timeout_ticks
  * Returns 0 on success, -1 if the stack is not ready. */
 int net_lwip_local_ip(uint8_t out[4]);
 int net_lwip_gateway(uint8_t out[4]);
+int net_lwip_dns_server(uint8_t out[4]);
 
 #define NET_CTL_DHCP_RELEASE 1
 #define NET_CTL_DHCP_RENEW   2

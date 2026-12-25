@@ -145,14 +145,40 @@ typedef struct {
 #endif
 
 /* ------------------------------------------------------------------------
- * BSD sockets ABI (subset) -- AF_INET / SOCK_STREAM only, shared by the kernel
- * socket layer (SYS_SOCKET / SYS_CONNECT) and the userspace wrappers.  The
- * sockaddr_in layout matches Linux i386 so the shape is familiar and a future
- * socketcall(102) shim for musl-linked binaries (e.g. Dropbear) can reuse it.
+ * Sockets -- Linux i386 numbers and layouts.
  * ------------------------------------------------------------------------ */
-#define AF_INET      2
-#define SOCK_STREAM  1
-#define IPPROTO_TCP  6
+#define AF_INET        2
+#define SOCK_STREAM    1
+#define SOCK_DGRAM     2
+#define SOCK_NONBLOCK  0x800
+#define SOCK_CLOEXEC   0x80000
+#define IPPROTO_TCP    6
+#define IPPROTO_UDP    17
+#define TCP_NODELAY    1
+
+#define MSG_OOB        0x1
+#define MSG_PEEK       0x2
+#define MSG_DONTWAIT   0x40
+#define MSG_WAITALL    0x100
+#define MSG_NOSIGNAL   0x4000
+#define MSG_FASTOPEN   0x20000000
+
+#define SOL_SOCKET      1
+#define SO_REUSEADDR    2
+#define SO_TYPE         3
+#define SO_ERROR        4
+#define SO_BROADCAST    6
+#define SO_SNDBUF       7
+#define SO_RCVBUF       8
+#define SO_KEEPALIVE    9
+#define SO_PRIORITY     12
+#define SO_LINGER       13
+#define SO_RCVTIMEO     20
+#define SO_SNDTIMEO     21
+#define SO_ACCEPTCONN   30
+#define SO_DOMAIN       39
+#define SO_RCVTIMEO_NEW 66    /* 64-bit time, as musl passes it */
+#define SO_SNDTIMEO_NEW 67
 
 #ifndef _MAKAR_STRUCT_SOCKADDR_IN_DEFINED
 #define _MAKAR_STRUCT_SOCKADDR_IN_DEFINED

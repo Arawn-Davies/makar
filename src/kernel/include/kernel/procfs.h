@@ -11,6 +11,7 @@
  *   /proc/meminfo  PMM frame count + heap usage
  *   /proc/tasks    one row per live task (pid name state tty cwd)
  *   /proc/uname    kernel name, version, build timestamp
+ *   /proc/resolv.conf  the DNS server in use
  *
  * No write support.  VFS routes paths under /proc here.
  */

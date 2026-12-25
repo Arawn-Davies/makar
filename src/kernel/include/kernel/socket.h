@@ -4,39 +4,53 @@
 #include <stdint.h>
 
 /*
- * socket.h -- in-kernel BSD-socket core (the kernel half of the userspace-TLS
- * move: the kernel owns the TCP/IP stack, userspace owns HTTP/TLS above it).
+ * socket.h -- TCP and UDP sockets over IPv4, on top of lwIP's raw API
+ * (net/ksock.c).  proc/syscall_socket.c is the BSD call layer; read(), write(),
+ * close() and poll() on an FD_KIND_SOCKET descriptor come here directly.
  *
- * A small fixed pool of TCP/IPv4 sockets over the lwIP raw API.  Every op runs
- * under the net big-lock and pumps lwIP itself (net_lwip_poll_ready) in its wait
- * loop -- the net_lwip_resolve() pattern -- so a ring-3 socket call and the net
- * task never re-enter NO_SYS lwIP concurrently.  Implemented in net/net_lwip.c
- * (co-located with the lock it must hold).
- *
- * Ring 3 reaches this via SYS_SOCKET / SYS_CONNECT; read()/write()/close() on
- * the FD_KIND_SOCKET fd route to ksock_recv/ksock_send/ksock_close.
+ * Calls return a negative errno on failure.  Those that may wait do so with the
+ * network lock released and give up with -EINTR or -ERESTARTSYS when a signal
+ * handler is due.  Ports are in host byte order.
  */
 
-/* Allocate a socket from the pool.  Returns a socket id >= 0, or -1 if full. */
-int  ksock_open(void);
+typedef struct {
+    uint8_t  ip[4];
+    uint16_t port;
+} ksock_addr_t;
 
-/* Connect socket `id` to ip[4]:port (port in host byte order).  Blocks
- * (cooperatively, bounded by a connect timeout) until the handshake completes.
- * Returns 0 on success, -1 on failure. */
-int  ksock_connect(int id, const uint8_t ip[4], uint16_t port);
+#define KSOCK_NONBLOCK 0x1      /* -EAGAIN rather than waiting */
+#define KSOCK_PEEK     0x2      /* leave the data to be read again */
 
-/* Send `len` bytes on a connected socket.  Blocks (bounded) while the lwIP send
- * buffer drains.  Returns bytes written (> 0), or -1 on error. */
-long ksock_send(int id, const void *buf, uint32_t len);
+/* A new socket of type SOCK_STREAM or SOCK_DGRAM.  Returns its id. */
+int  ksock_open(int type);
+int  ksock_type(int id);
 
-/* Receive up to `len` bytes.  Blocks (bounded by an idle timeout) for >= 1 byte.
- * Returns bytes read (> 0), 0 on a clean remote close (EOF), or -1 on error. */
-long ksock_recv(int id, void *buf, uint32_t len);
+int  ksock_bind(int id, const ksock_addr_t *a);
+int  ksock_listen(int id);
+/* Returns the new connection's id. */
+int  ksock_accept(int id, int flags);
+int  ksock_connect(int id, const ksock_addr_t *a, int flags);
+
+/* `to` is for datagrams and may be NULL on a connected socket. */
+long ksock_send(int id, const void *buf, uint32_t len, const ksock_addr_t *to, int flags);
+/* 0 at the end of a stream.  `from` may be NULL. */
+long ksock_recv(int id, void *buf, uint32_t len, ksock_addr_t *from, int flags);
 
 /* Readiness, as poll(2) event bits (FD_POLL* in kernel/fd.h). */
 int  ksock_poll(int id);
 
-/* Close + free socket `id`.  Idempotent; safe on an already-freed slot. */
+/* `how` as shutdown(2): 0 = reading, 1 = writing, 2 = both. */
+int  ksock_shutdown(int id, int how);
 int  ksock_close(int id);
+
+/* The socket's own address, or its peer's. */
+int  ksock_name(int id, int peer, ksock_addr_t *out);
+/* SO_ERROR: the pending errno, which this clears. */
+int  ksock_take_error(int id);
+int  ksock_is_listening(int id);
+int  ksock_set_nodelay(int id, int on);
+int  ksock_set_keepalive(int id, int on);
+/* Limit on waiting to receive, or to send and connect.  0 = none. */
+int  ksock_set_timeout(int id, int sending, uint32_t ticks);
 
 #endif /* _KERNEL_SOCKET_H */

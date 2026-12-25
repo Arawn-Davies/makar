@@ -39,8 +39,7 @@ typedef enum {
     FD_KIND_FILE       = 5,   /* opened VFS file (eagerly buffered)        */
     FD_KIND_BLOCKDEV   = 6,   /* /dev block device (no buffer; sector I/O) */
     FD_KIND_PIPE       = 7,   /* SYS_PIPE end -- shared ring (refcounted)  */
-    FD_KIND_SOCKET     = 8,   /* TCP socket (kernel/socket.h); read/write/  */
-                              /* close route to ksock_recv/_send/_close     */
+    FD_KIND_SOCKET     = 8,   /* TCP or UDP socket (kernel/socket.h)        */
     FD_KIND_DIR        = 9,   /* directory: path + pos (next entry)        */
     FD_KIND_PTY        = 10,  /* one end of a pseudo-terminal (kernel/pty.h) */
 } fd_kind_t;

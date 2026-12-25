@@ -118,6 +118,14 @@ static inline long syscall4(long nr, long a1, long a2, long a3, long a4)
     return ret;
 }
 
+static inline long syscall5(long nr, long a1, long a2, long a3, long a4, long a5)
+{
+    long ret;
+    __asm__ volatile ("int $0x80"
+        : "=a"(ret) : "0"(nr), "b"(a1), "c"(a2), "d"(a3), "S"(a4), "D"(a5) : "memory");
+    return ret;
+}
+
 /* mmap(2) prot/flags (Linux i386).  Only anonymous mappings are supported. */
 #define PROT_NONE      0
 #define PROT_READ      1
@@ -622,25 +630,56 @@ static inline int sys_wget(const char *url, const char *outpath)
     return (int)syscall2(SYS_WGET, (long)url, (long)outpath);
 }
 
-/* ---- BSD sockets (TCP/IPv4 over the kernel lwIP stack) -------------------
- * The kernel owns the TCP/IP stack; these reach it.  read()/write()/close()
- * work on the returned fd directly, so HTTP and TLS live entirely up here in
- * userspace.  DNS is a kernel call (no userspace resolver yet). */
+/* ---- sockets ---------------------------------------------------------------
+ * read(), write(), poll() and close() work on them like on any descriptor. */
 static inline unsigned short mk_htons(unsigned short p)
 {
     return (unsigned short)((p << 8) | (p >> 8));
 }
 
-/* socket(AF_INET, SOCK_STREAM, IPPROTO_TCP) -> fd, or -1. */
+/* Returns a descriptor or a negative errno, as the other calls here do. */
 static inline int sys_socket(int domain, int type, int proto)
 {
     return (int)syscall3(SYS_SOCKET, (long)domain, (long)type, (long)proto);
 }
 
-/* connect(fd, sockaddr_in*, addrlen).  Blocks until connected.  0 / -1. */
 static inline int sys_connect(int fd, const struct sockaddr_in *addr, int addrlen)
 {
     return (int)syscall3(SYS_CONNECT, (long)fd, (long)addr, (long)addrlen);
+}
+
+static inline int sys_bind(int fd, const struct sockaddr_in *addr, int addrlen)
+{
+    return (int)syscall3(SYS_BIND, (long)fd, (long)addr, (long)addrlen);
+}
+
+static inline int sys_listen(int fd, int backlog)
+{
+    return (int)syscall2(SYS_LISTEN, (long)fd, (long)backlog);
+}
+
+/* `addr` may be NULL.  `flags`: SOCK_NONBLOCK, SOCK_CLOEXEC. */
+static inline int sys_accept4(int fd, struct sockaddr_in *addr, int *addrlen, int flags)
+{
+    return (int)syscall4(SYS_ACCEPT4, (long)fd, (long)addr, (long)addrlen, (long)flags);
+}
+
+static inline int sys_setsockopt(int fd, int level, int opt, const void *val, int len)
+{
+    return (int)syscall5(SYS_SETSOCKOPT, (long)fd, (long)level, (long)opt, (long)val, (long)len);
+}
+
+static inline int sys_getsockopt(int fd, int level, int opt, void *val, int *len)
+{
+    return (int)syscall5(SYS_GETSOCKOPT, (long)fd, (long)level, (long)opt, (long)val, (long)len);
+}
+
+/* Give up on connecting, reading or writing after `secs` without progress. */
+static inline void sys_sock_timeout(int fd, int secs)
+{
+    struct timeval t = { secs, 0 };
+    sys_setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &t, (int)sizeof t);
+    sys_setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &t, (int)sizeof t);
 }
 
 /* Resolve `host` to ip[4] via kernel lwIP DNS.  0 on success, -1 on failure. */
@@ -659,6 +698,7 @@ static inline int sys_tcp_connect(const char *host, unsigned short port)
     int fd = sys_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (fd < 0)
         return -1;
+    sys_sock_timeout(fd, 15);
     struct sockaddr_in sa;
     sa.sin_family      = AF_INET;
     sa.sin_port        = mk_htons(port);

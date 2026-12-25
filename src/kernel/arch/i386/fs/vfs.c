@@ -1326,10 +1326,27 @@ int vfs_mkdir(const char *path)
  * vfs_read_file / vfs_write_file
  * ---------------------------------------------------------------------- */
 
+static int real_file_exists(const char *abs)
+{
+    const char *drv;
+    int idx = vfs_route(abs, &drv);
+    if (idx < 0 || s_mounts[idx].backend == VFS_BACKEND_NONE) return 0;
+    return backend_file_exists(&s_mounts[idx], drv);
+}
+
+/* path_resolve for the calls that only read.  Files that libc expects in /etc
+ * and that the kernel can supply stand in until someone creates a real one. */
+static void path_resolve_read(const char *path, char *out)
+{
+    path_resolve(path, out);
+    if (strcmp(out, "/etc/resolv.conf") == 0 && !real_file_exists(out))
+        strcpy(out, PROCFS_MOUNT "/resolv.conf");
+}
+
 int vfs_read_file(const char *path, void *buf, uint32_t bufsz, uint32_t *out_sz)
 {
     char abs[VFS_PATH_MAX];
-    path_resolve(path, abs);
+    path_resolve_read(path, abs);
     const char *drv;
     int idx = vfs_route(abs, &drv);
     if (idx < 0 || s_mounts[idx].backend == VFS_BACKEND_NONE) return -1;
@@ -1339,7 +1356,7 @@ int vfs_read_file(const char *path, void *buf, uint32_t bufsz, uint32_t *out_sz)
 long vfs_read_at(const char *path, uint32_t off, void *buf, uint32_t len)
 {
     char abs[VFS_PATH_MAX];
-    path_resolve(path, abs);
+    path_resolve_read(path, abs);
     const char *drv;
     int idx = vfs_route(abs, &drv);
     if (idx < 0 || s_mounts[idx].backend == VFS_BACKEND_NONE) return -1;
@@ -1349,7 +1366,7 @@ long vfs_read_at(const char *path, uint32_t off, void *buf, uint32_t len)
 int vfs_path_is_disk(const char *path)
 {
     char abs[VFS_PATH_MAX];
-    path_resolve(path, abs);
+    path_resolve_read(path, abs);
     const char *drv;
     int idx = vfs_route(abs, &drv);
     if (idx < 0) return 0;
@@ -1424,11 +1441,8 @@ int vfs_rename(const char *old_path, const char *new_path)
 int vfs_file_exists(const char *path)
 {
     char abs[VFS_PATH_MAX];
-    path_resolve(path, abs);
-    const char *drv;
-    int idx = vfs_route(abs, &drv);
-    if (idx < 0 || s_mounts[idx].backend == VFS_BACKEND_NONE) return 0;
-    return backend_file_exists(&s_mounts[idx], drv);
+    path_resolve_read(path, abs);
+    return real_file_exists(abs);
 }
 
 /* -------------------------------------------------------------------------
@@ -1445,7 +1459,7 @@ int vfs_stat(const char *path, vfs_stat_info_t *out)
     if (!out) return -1;
     out->size = 0; out->kind = VFS_STAT_FILE;
     char abs[VFS_PATH_MAX];
-    path_resolve(path, abs);
+    path_resolve_read(path, abs);
 
     /* Virtual / and /mnt always exist as directories. */
     if (strcmp(abs, "/") == 0 || strcmp(abs, "/mnt") == 0) {

@@ -238,12 +238,17 @@ Networking currently uses a monolithic lwIP integration over the kernel
 
 | Command | Value | Behavior |
 |---|---:|---|
-| `NET_CTL_DHCP_RELEASE` | 1 | release/stop DHCP and restore static QEMU slirp fallback addressing |
-| `NET_CTL_DHCP_RENEW` | 2 | restart DHCP, then fall back static if no lease arrives quickly |
+| `NET_CTL_DHCP_RELEASE` | 1 | stop DHCP and clear the address, gateway and DNS server |
+| `NET_CTL_DHCP_RENEW` | 2 | restart DHCP; the static address applies until a lease arrives |
 | `NET_CTL_DNS_FLUSH` | 3 | clear lwIP DNS cache and pending resolver requests |
 
 The user-facing tool is `/apps/maknetcfg.elf`; see
 [Networking](networking.md).
+
+Sockets (`proc/syscall_socket.c`) use Linux's direct i386 numbers, 359–373, and
+`socketcall` (102). `socketpair`, `sendmmsg` and `recvmmsg` are missing, and
+ancillary data is ignored. The header calls `shutdown(2)` `SYS_SOCK_SHUTDOWN`,
+because `SYS_SHUTDOWN` turns the machine off.
 
 ### Session and Admin
 
