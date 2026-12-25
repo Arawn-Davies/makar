@@ -90,6 +90,7 @@ without a detailed errno. Check the wrapper before assuming Linux parity.
 | 252 | `SYS_EXIT_GROUP` | `status` | same as exit |
 | 258 | `SYS_SET_TID_ADDRESS` | `int *` | returns pid |
 | 265 | `SYS_CLOCK_GETTIME` | `clockid, timespec *` | realtime and monotonic |
+| 355 | `SYS_GETRANDOM` | `buf, len, flags` | fills `buf` from the kernel generator (`core/random.c`); never blocks, flags ignored |
 | 1274 | `SYS_VIDEO_CAPS` | – | returns `VIDEO_CAP_*` of the active display driver |
 | 1275 | `SYS_HWCURSOR_DEFINE` | `argb, (w<<16)|h, (hx<<16)|hy` | upload a HW cursor sprite |
 | 1276 | `SYS_HWCURSOR_MOVE` | `x, y` | move the HW cursor overlay |
@@ -286,6 +287,8 @@ character nodes under `/dev`:
 | `/dev/tty0` | `VTTY_ROOT_SLOT` | the root console (mak.sh0), hidden from the tab strip |
 | `/dev/tty1` … `/dev/tty9` | 0 … 8 | the nine makmux VT slots (slot == ttyN − 1) |
 | `/dev/null` | — | the bit bucket: writes discarded, reads EOF |
+| `/dev/zero` | — | reads as zeros, writes discarded |
+| `/dev/random`, `/dev/urandom` | — | random bytes, same source as `getrandom`; writes add entropy |
 | `/dev/mouse` | — | read-only text snapshot of the pointer input chain |
 
 These nodes are **always present** (independent of makmux). They are character

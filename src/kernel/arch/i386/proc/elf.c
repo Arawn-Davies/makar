@@ -18,13 +18,13 @@
 #include <kernel/vmm.h>
 #include <kernel/paging.h>
 #include <kernel/pmm.h>
+#include <kernel/random.h>
 #include <kernel/ring3.h>
 #include <kernel/descr_tbl.h>
 #include <kernel/task.h>
 #include <kernel/surface.h>
 #include <kernel/syscall.h>
 #include <kernel/tty.h>
-#include <kernel/timer.h>
 #include <string.h>
 
 /* User stack top - same convention as usertest.c. */
@@ -419,13 +419,7 @@ static int elf_exec_locked(const char *path, int argc,
 
     off -= 16u;
     uint32_t rand_ptr = img_virt + off;
-    {
-        uint32_t seed = timer_get_ticks() ^ 0x9E3779B9u;
-        for (int i = 0; i < 16; i++) {
-            seed = seed * 1103515245u + 12345u;
-            s_stack_img[off + i] = (uint8_t)(seed >> 16);
-        }
-    }
+    random_bytes(s_stack_img + off, 16);
 
     /* The ABI wants ESP 16-byte aligned at entry. */
     off = (off - words * 4u) & ~15u;

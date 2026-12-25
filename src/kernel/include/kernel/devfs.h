@@ -42,6 +42,9 @@ int devfs_lookup(const char *path);
 /* Total addressable byte size of node `idx` (0 if idx is invalid). */
 uint32_t devfs_node_size(int idx);
 
+/* 1 for the character devices (null, zero, random, urandom), else 0. */
+int devfs_node_is_char(int idx);
+
 /* 1 if node `idx` is read-only (e.g. CD-ROM), else 0. */
 int devfs_node_readonly(int idx);
 

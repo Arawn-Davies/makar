@@ -228,6 +228,7 @@
  * their own.  socket and connect use the direct Linux i386 numbers.  DNS resolution lives in the kernel (lwIP) -- no userspace resolver yet -- so
  * resolve is a syscall, not a libc routine. */
 #define SYS_SOCKET          359 /* int socket(int domain, int type, int proto) -> fd */
+#define SYS_GETRANDOM       355 /* ssize_t getrandom(void *buf, size_t len, unsigned flags) */
 #define SYS_CONNECT         362 /* int connect(int fd, const struct sockaddr_in*, int len) */
 #define SYS_NET_RESOLVE     1282 /* int net_resolve(const char *host, unsigned char ip[4]) */
 

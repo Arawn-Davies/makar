@@ -6,6 +6,7 @@
 #include <kernel/mouse.h>
 #include <kernel/ide.h>
 #include <kernel/partition.h>
+#include <kernel/random.h>
 #include <kernel/tty.h>
 #include <kernel/vtty.h>
 #include <string.h>
@@ -21,6 +22,8 @@ typedef enum {
     DEV_TTY,        /* virtual terminal (/dev/ttyN -> vtty slot) */
     DEV_MOUSE,      /* /dev/mouse -- text snapshot of pointer input state */
     DEV_NULL,       /* /dev/null -- discards writes, reads as EOF */
+    DEV_ZERO,       /* /dev/zero -- discards writes, reads as zeros */
+    DEV_RANDOM,     /* /dev/random, /dev/urandom -- writes add entropy */
 } dev_kind_t;
 
 #define MOUSE_SNAP_CAP  256u   /* /dev/mouse snapshot upper bound */
@@ -130,6 +133,11 @@ void devfs_init(void)
      * EOF.  Lets apps redirect unwanted output (e.g. a fullscreen game silencing
      * its init chatter so it can't repaint text over the framebuffer). */
     add_node("null", 0, DEV_NULL, 0, 0, 0);
+    add_node("zero", 0, DEV_ZERO, 0, 0, 0);
+
+    /* The same source: it is seeded at boot, so neither ever needs to block. */
+    add_node("random",  0, DEV_RANDOM, 0, 0, 0);
+    add_node("urandom", 0, DEV_RANDOM, 0, 0, 0);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -164,6 +172,11 @@ uint32_t devfs_node_size(int idx)
     return s_nodes[idx].sectors * node_sector_size(&s_nodes[idx]);
 }
 
+int devfs_node_is_char(int idx)
+{
+    return idx >= 0 && idx < s_count && s_nodes[idx].kind >= DEV_NULL;
+}
+
 int devfs_node_readonly(int idx)
 {
     if (idx < 0 || idx >= s_count) return 1;
@@ -175,7 +188,7 @@ int devfs_node_location(int idx, uint8_t *out_drive, uint32_t *out_base_lba)
     if (idx < 0 || idx >= s_count) return -1;
     if (s_nodes[idx].kind == DEV_TTY)   return -1;   /* not a block device */
     if (s_nodes[idx].kind == DEV_MOUSE) return -1;   /* not a block device */
-    if (s_nodes[idx].kind == DEV_NULL)  return -1;   /* not a block device */
+    if (s_nodes[idx].kind >= DEV_NULL)  return -1;   /* null, zero, random */
     if (out_drive)    *out_drive    = s_nodes[idx].drive;
     if (out_base_lba) *out_base_lba = s_nodes[idx].base_lba;
     return 0;
@@ -202,6 +215,8 @@ long devfs_pread(int idx, void *buf, uint32_t len, uint32_t off)
     dev_node_t *n = &s_nodes[idx];
     if (n->kind == DEV_TTY) return 0;       /* VT sink: nothing to read back */
     if (n->kind == DEV_NULL) return 0;      /* EOF */
+    if (n->kind == DEV_ZERO) { memset(buf, 0, len); return (long)len; }
+    if (n->kind == DEV_RANDOM) { random_bytes(buf, len); return (long)len; }
     if (n->kind == DEV_MOUSE) {             /* render the live input snapshot */
         char snap[MOUSE_SNAP_CAP];
         int  slen = mouse_render_stats(snap, (int)sizeof snap);
@@ -242,7 +257,11 @@ long devfs_pwrite(int idx, const void *buf, uint32_t len, uint32_t off)
     dev_node_t *n = &s_nodes[idx];
     if (n->kind == DEV_TTY)                 /* route bytes to the VT grid */
         return vtty_write((int)n->drive, (const char *)buf, len);
-    if (n->kind == DEV_NULL) return (long)len;   /* discard */
+    if (n->kind == DEV_NULL || n->kind == DEV_ZERO) return (long)len;   /* discard */
+    if (n->kind == DEV_RANDOM) {
+        for (uint32_t i = 0; i < len; i++) random_stir(((const uint8_t *)buf)[i]);
+        return (long)len;
+    }
     if (n->readonly) return -1;
 
     uint32_t ssz   = node_sector_size(n);

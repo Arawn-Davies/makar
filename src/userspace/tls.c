@@ -56,36 +56,6 @@ static const br_x509_class noanchor_vtable = {
     na_start_chain, na_start_cert, na_append, na_end_cert, na_end_chain, na_get_pkey
 };
 
-/* ---- DRBG seed.  RDRAND when CPUID advertises it (qemu32 has none -> #UD;
- * in ring 3 that's just a SIGILL to this tab, but CPUID-gate it anyway), mixed
- * with the uptime timer; else a timer-seeded LCG.  Weak -- enough for a hobby
- * handshake, NOT for anything sensitive. ------------------------------------ */
-static int cpu_has_rdrand(void)
-{
-    uint32_t eax, ecx;
-    __asm__ volatile ("cpuid" : "=a"(eax), "=c"(ecx) : "a"(1) : "ebx", "edx");
-    (void)eax;
-    return (ecx >> 30) & 1u;
-}
-
-static void seed_bytes(unsigned char *seed, int n)
-{
-    int has = cpu_has_rdrand();
-    uint32_t mix = sys_uptime() ^ (uint32_t)sys_getpid();
-    for (int i = 0; i < n; i++) {
-        uint32_t r = 0;
-        if (has) {
-            unsigned char ok = 0;
-            for (int t = 0; t < 32 && !ok; t++)
-                __asm__ volatile ("rdrand %0; setc %1" : "=r"(r), "=qm"(ok) :: "cc");
-            if (!ok) has = 0;
-        }
-        mix = mix * 1664525u + 1013904223u + sys_uptime();
-        if (!has) r = mix ^ (mix >> 13);
-        seed[i] = (unsigned char)(r ^ (mix >> ((i & 3) * 8)));
-    }
-}
-
 /* ---- the context ---------------------------------------------------------- */
 struct tls_ctx {
     br_ssl_client_context   sc;
@@ -132,7 +102,7 @@ tls_ctx *tls_open(int fd, const char *host)
     br_ssl_engine_set_buffer(&t->sc.eng, t->iobuf, sizeof t->iobuf, 1);
 
     unsigned char seed[32];
-    seed_bytes(seed, sizeof seed);
+    if (sys_getrandom(seed, sizeof seed, 0) != (long)sizeof seed) { free(t); return 0; }
     br_ssl_engine_inject_entropy(&t->sc.eng, seed, sizeof seed);
 
     if (!br_ssl_client_reset(&t->sc, host, 0)) {       /* SNI = host */

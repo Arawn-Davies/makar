@@ -1505,7 +1505,9 @@ int vfs_stat(const char *path, vfs_stat_info_t *out)
         uint32_t dev_sz = 0;
         int node = vfs_blockdev_lookup(abs, &dev_sz);
         if (node < 0) return -1;
-        out->size = dev_sz; out->kind = VFS_STAT_BLOCKDEV; return 0;
+        out->size = dev_sz;
+        out->kind = devfs_node_is_char(node) ? VFS_STAT_CHARDEV : VFS_STAT_BLOCKDEV;
+        return 0;
     }
     default: return -1;
     }

@@ -9,6 +9,7 @@
 #include <kernel/vm.h>
 #include <kernel/serial.h>
 #include <kernel/timer.h>
+#include <kernel/random.h>
 #include <kernel/system.h>
 #include <kernel/debug.h>
 #include <kernel/multiboot.h>
@@ -572,6 +573,7 @@ void kernel_main(uint32_t magic, multiboot2_info_t *mbi)
 	t_writestring("Initializing IDE controller");
 	kprint_ok();
 	ide_init();
+	random_init();
 	KLOG("ide: ATA PIO scan complete\n");
 
 	t_writestring("Scanning PCI bus");

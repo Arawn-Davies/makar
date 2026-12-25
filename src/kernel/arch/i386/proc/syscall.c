@@ -35,12 +35,14 @@
 #include <kernel/mouse.h>
 #include <kernel/shell.h>
 #include <kernel/vfs.h>
+#include <kernel/devfs.h>
 #include <kernel/pagecache.h>
 #include <kernel/video.h>
 #include <kernel/heap.h>
 #include <kernel/vmm.h>
 #include <kernel/uaccess.h>
 #include <kernel/pmm.h>
+#include <kernel/random.h>
 #include <kernel/surface.h>
 #include <kernel/elf.h>
 #include <kernel/serial.h>
@@ -1096,6 +1098,11 @@ static void syscall_dispatch_inner(registers_t *regs)
      * REALTIME mirrors SYS_GETTIMEOFDAY; MONOTONIC is timer ticks since
      * boot.  Returns 0 / -1.
      * ------------------------------------------------------------------ */
+    case SYS_GETRANDOM:               /* never blocks, so flags don't matter */
+        random_bytes((void *)(uintptr_t)regs->ebx, regs->ecx);
+        regs->eax = regs->ecx;
+        break;
+
     case SYS_CLOCK_GETTIME: {
         int clk = (int)regs->ebx;
         struct timespec *ts = (struct timespec *)(uintptr_t)regs->ecx;
@@ -1936,7 +1943,7 @@ static void syscall_dispatch_inner(registers_t *regs)
             }
             st.st_ino = h;
         } else if (e->kind == FD_KIND_BLOCKDEV) {
-            st.st_mode = S_IFBLK | 0644;
+            st.st_mode = (devfs_node_is_char(e->dev_node) ? S_IFCHR : S_IFBLK) | 0644;
             st.st_size = e->size;
         } else {
             st.st_mode = S_IFCHR | 0644;

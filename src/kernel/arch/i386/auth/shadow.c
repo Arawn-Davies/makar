@@ -20,8 +20,7 @@
 
 #include <kernel/auth.h>
 #include <kernel/vfs.h>
-#include <kernel/timer.h>
-#include <kernel/rtc.h>
+#include <kernel/random.h>
 #include <string.h>
 #include <stdint.h>
 #include <stddef.h>
@@ -32,31 +31,17 @@
 #define SHADOW_TAG_LEN 6
 #define PASSWORD_MAX 256        /* bytes hashed; the prompts cap input below this */
 
-/* -------------------------------------------------------------------------
- * Salt generation
- * -------------------------------------------------------------------------
- * XOR PIT tick counter with RTC unix seconds, then microhash-ng the 8-byte
- * concatenation to spread the bits further.  Result is 8 bytes → 16 hex.
- */
+/* A salt is 8 random bytes as 16 hex digits. */
 static void generate_salt(char salt_hex[17])
 {
-    uint32_t ticks = timer_get_ticks();
-    uint32_t rtcsec = 0;
-    rtc_unix_time(&rtcsec);
-
-    /* 8-byte seed: ticks LE + rtcsec LE */
-    uint8_t seed[8];
-    seed[0] = (uint8_t)(ticks);
-    seed[1] = (uint8_t)(ticks >> 8);
-    seed[2] = (uint8_t)(ticks >> 16);
-    seed[3] = (uint8_t)(ticks >> 24);
-    seed[4] = (uint8_t)(rtcsec);
-    seed[5] = (uint8_t)(rtcsec >> 8);
-    seed[6] = (uint8_t)(rtcsec >> 16);
-    seed[7] = (uint8_t)(rtcsec >> 24);
-
-    /* Hash the seed itself to improve distribution */
-    microhash_ng_hex16(seed, 8, salt_hex);
+    static const char hex[] = "0123456789abcdef";
+    uint8_t b[8];
+    random_bytes(b, sizeof(b));
+    for (int i = 0; i < 8; i++) {
+        salt_hex[i * 2]     = hex[b[i] >> 4];
+        salt_hex[i * 2 + 1] = hex[b[i] & 15];
+    }
+    salt_hex[16] = '\0';
 }
 
 /* -------------------------------------------------------------------------

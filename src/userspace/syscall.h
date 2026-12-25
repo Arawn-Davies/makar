@@ -314,6 +314,10 @@ static inline int sys_clock_gettime(int clk, struct timespec *ts)
 {
     return (int)syscall2(SYS_CLOCK_GETTIME, (long)clk, (long)ts);
 }
+static inline long sys_getrandom(void *buf, unsigned int len, unsigned int flags)
+{
+    return syscall3(SYS_GETRANDOM, (long)buf, (long)len, (long)flags);
+}
 /* Set the system clock (writes the CMOS RTC).  Full field values: year e.g.
  * 2026, mon 1..12, day 1..31, hour 0..23, min/sec 0..59.  Returns 0 on success. */
 static inline int sys_settime(int year, int mon, int day, int hour, int min, int sec)

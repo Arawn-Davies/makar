@@ -62,8 +62,10 @@
 
 #define LWIP_STATS 0
 #define LWIP_DEBUG 0
-#define LWIP_RAND() ((u32_t)(timer_get_ticks() * 1103515245u + 12345u))
+/* TCP sequence numbers and DNS ids: guessable values let others inject. */
+#define LWIP_RAND() ((u32_t)random_u32())
 
 #include <kernel/timer.h>
+#include <kernel/random.h>
 
 #endif

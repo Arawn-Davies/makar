@@ -109,11 +109,34 @@ static int deep_stack(int n)
     return n ? deep_stack(n - 1) + pad[0] - (char)n : 1;
 }
 
+static void test_random(void)
+{
+    static unsigned char a[4096], b[4096];
+    unsigned int same = 0, ones = 0;
+    int fd = sys_open("/dev/urandom", O_RDONLY);
+    long n1 = sys_getrandom(a, sizeof(a), 0);
+    long n2 = sys_read(fd, b, sizeof(b));
+    for (unsigned int i = 0; i < sizeof(a); i++) {
+        same += a[i] == b[i];
+        for (int k = 0; k < 8; k++) ones += (a[i] >> k) & 1;
+    }
+    /* Expect 16 equal bytes and 16384 set bits; the margins are over 7 sigma. */
+    check(n1 == 4096 && n2 == 4096 && same < 48 && ones > 15700 && ones < 17068,
+          "getrandom and /dev/urandom");
+    sys_close(fd);
+
+    fd = sys_open("/dev/zero", O_RDONLY);
+    a[0] = a[99] = 1;
+    check(sys_read(fd, a, 100) == 100 && !a[0] && !a[99], "/dev/zero");
+    sys_close(fd);
+}
+
 int main(int argc, char **argv, char **envp)
 {
     if (argc > 1) return exec_child(argc, argv, envp);
     test_fds();
     test_exec(argv);
+    test_random();
     check(deep_stack(200) == 1, "stack grows to 800 KiB");
     return g_fail;
 }
