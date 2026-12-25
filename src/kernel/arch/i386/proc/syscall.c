@@ -10,7 +10,7 @@
  *   SYS_LSEEK (19) - seek within an open file fd
  *   SYS_BRK   (45) - expand/query user-space heap break
  *   SYS_YIELD (158)- cooperative yield
- *   SYS_DEBUG (100)- debug checkpoint (Makar extension)
+ *   SYS_DEBUG (1100)- debug checkpoint (Makar extension)
  *
  * File descriptors:
  *   Each task owns its own fd table (kernel/fd.h). On task_create, fds
@@ -862,7 +862,7 @@ static void syscall_dispatch_inner(registers_t *regs)
     }
 
     /* ------------------------------------------------------------------
-     * SYS_WRITE_SERIAL(211): write bytes to COM1 serial only (Makar ext).
+     * SYS_WRITE_SERIAL(1211): write bytes to COM1 serial only (Makar ext).
      * EBX = buf, ECX = len
      * Returns: bytes written (EAX), (uint32_t)-1 on error.
      *
@@ -871,7 +871,7 @@ static void syscall_dispatch_inner(registers_t *regs)
      * should also see, prefer SYS_WRITE on fd 2 (stderr).
      * ------------------------------------------------------------------ */
     /* ------------------------------------------------------------------
-     * SYS_KEYBOARD_RAW(212): enable/disable raw key event delivery
+     * SYS_KEYBOARD_RAW(1212): enable/disable raw key event delivery
      * for the duration of the current app.  EBX = 0/1.
      *
      * Raw mode suppresses cooked shortcuts (Alt+Fn TTY switch) and
@@ -890,7 +890,7 @@ static void syscall_dispatch_inner(registers_t *regs)
     }
 
     /* ------------------------------------------------------------------
-     * SYS_SHELL_CLEAR(213): full-screen reset identical to the `clear`
+     * SYS_SHELL_CLEAR(1213): full-screen reset identical to the `clear`
      * shell command.  Calls the same shell_clear_screen() entry point so
      * the VGA colour scheme, VESA pane fg/bg, framebuffer contents, and
      * both cursors all land in the shell's default state.
@@ -906,7 +906,7 @@ static void syscall_dispatch_inner(registers_t *regs)
         break;
 
     /* ------------------------------------------------------------------
-     * SYS_UPTIME(214): return the kernel tick counter in USER_HZ (100 Hz)
+     * SYS_UPTIME(1214): return the kernel tick counter in USER_HZ (100 Hz)
      * units -- stable across the internal PIT rate (see timer.h USER_HZ).
      * Apps that need wall-clock duration (kbtester's hold-Esc, the `clock`
      * widget) can compute (uptime - t0) instead of counting input events
@@ -917,7 +917,7 @@ static void syscall_dispatch_inner(registers_t *regs)
         break;
 
     /* ------------------------------------------------------------------
-     * SYS_GETCWD(215): copy the calling task's cwd into a user buffer.
+     * SYS_GETCWD(1215): copy the calling task's cwd into a user buffer.
      * EBX = char *buf, ECX = size_t size.
      * Returns: strlen(cwd) on success, (uint32_t)-1 on error (NULL buf,
      * size 0, or buffer too small to hold cwd + NUL).
@@ -976,7 +976,7 @@ static void syscall_dispatch_inner(registers_t *regs)
         break;
     }
 
-    /* SYS_PASSWD(270): change the current session user's password.  Verify the
+    /* SYS_PASSWD(1270): change the current session user's password.  Verify the
      * old password, then write the new one.  Needs a writable (installed)
      * rootfs -- /etc/shadow can't be rewritten on the read-only live CD.
      * Returns 0 ok / -2 wrong current password / -1 otherwise. */
@@ -992,14 +992,14 @@ static void syscall_dispatch_inner(registers_t *regs)
         break;
     }
 
-    /* SYS_CAD_PENDING(271): test-and-clear the Ctrl-Alt-Del flag.  The GUI
+    /* SYS_CAD_PENDING(1271): test-and-clear the Ctrl-Alt-Del flag.  The GUI
      * server polls this each frame to open its power menu instantly (the text
      * path only services CAD inside a root text session). */
     case SYS_CAD_PENDING:
         regs->eax = (uint32_t)kb_take_cad_pending();
         break;
 
-    /* SYS_PTY_WINSIZE(272): a GUI terminal publishes its grid size onto a pipe
+    /* SYS_PTY_WINSIZE(1272): a GUI terminal publishes its grid size onto a pipe
      * so the piped child's SYS_TERM_SIZE reports it.  EBX=fd, ECX=(cols<<16)|rows. */
     case SYS_PTY_WINSIZE: {
         task_t *cur = task_current();
@@ -1038,7 +1038,7 @@ static void syscall_dispatch_inner(registers_t *regs)
     }
 
     /* ------------------------------------------------------------------
-     * SYS_SETTIME(285): write the CMOS RTC (settings clock).  EBX packs
+     * SYS_SETTIME(1285): write the CMOS RTC (settings clock).  EBX packs
      * (year<<16)|(mon<<8)|day, ECX packs (hour<<16)|(min<<8)|sec.  Since
      * gettimeofday reads the RTC live, this is the whole wall clock.
      * ------------------------------------------------------------------ */
@@ -1087,7 +1087,7 @@ static void syscall_dispatch_inner(registers_t *regs)
     }
 
     /* ------------------------------------------------------------------
-     * SYS_FB_INFO(216): query framebuffer pixel geometry.
+     * SYS_FB_INFO(1216): query framebuffer pixel geometry.
      * Returns (width << 16) | height when VESA is up, 0 when VGA-only.
      * Userspace uses this to pick pixel vs character-cell drawing.
      * ------------------------------------------------------------------ */
@@ -1101,7 +1101,7 @@ static void syscall_dispatch_inner(registers_t *regs)
     }
 
     /* ------------------------------------------------------------------
-     * SYS_DRAW_LINE(217): Bresenham line in framebuffer pixels.
+     * SYS_DRAW_LINE(1217): Bresenham line in framebuffer pixels.
      * EBX = (x0 << 16) | (y0 & 0xFFFF)
      * ECX = (x1 << 16) | (y1 & 0xFFFF)
      * EDX = 24-bit RGB
@@ -1159,7 +1159,7 @@ static void syscall_dispatch_inner(registers_t *regs)
         break;
     }
 
-    /* SYS_CARET_STYLE(218): set the VESA caret style (0=line, 2=flashing
+    /* SYS_CARET_STYLE(1218): set the VESA caret style (0=line, 2=flashing
      * block), returning the previous style so the caller can restore it.
      * No-op returning 0 in VGA-text mode. */
     case SYS_CARET_STYLE: {
@@ -1176,14 +1176,14 @@ static void syscall_dispatch_inner(registers_t *regs)
     }
 
     /* ------------------------------------------------------------------
-     * SYS_MOUSE_READ(256): pop one PS/2 mouse event (0 when empty).
+     * SYS_MOUSE_READ(1256): pop one PS/2 mouse event (0 when empty).
      * ------------------------------------------------------------------ */
     case SYS_MOUSE_READ:
         regs->eax = vtty_is_focused() ? mouse_pop_event() : 0;
         break;
 
     /* ------------------------------------------------------------------
-     * SYS_FB_PRESENT(257): blit a userspace 32-bpp back buffer (tightly
+     * SYS_FB_PRESENT(1257): blit a userspace 32-bpp back buffer (tightly
      * packed, pitch = width*4) full-frame to the framebuffer.  Honours the
      * FB's own pitch.  Gated on focus like SYS_DRAW_LINE so a backgrounded
      * WM can't scribble over the visible VT; sets fb_touched so the VT
@@ -1219,7 +1219,7 @@ static void syscall_dispatch_inner(registers_t *regs)
     }
 
     /* ------------------------------------------------------------------
-     * SYS_FB_PRESENT_RECT(269): blit only a sub-rectangle of the full-frame
+     * SYS_FB_PRESENT_RECT(1269): blit only a sub-rectangle of the full-frame
      * user back buffer (same packed-32bpp layout as SYS_FB_PRESENT, pitch =
      * fb->width*4).  EBX = back-buffer base, ECX = (x<<16)|y, EDX = (w<<16)|h.
      * Lets the WM repaint just the cursor's old/new boxes instead of pushing
@@ -1824,7 +1824,7 @@ static void syscall_dispatch_inner(registers_t *regs)
         break;
 
     /* ------------------------------------------------------------------
-     * SYS_DEBUG(100): Makar extension - print a debug checkpoint.
+     * SYS_DEBUG(1100): Makar extension - print a debug checkpoint.
      * EBX = uint32 checkpoint value, written to VGA + serial.
      * ------------------------------------------------------------------ */
     case SYS_DEBUG:
@@ -1902,7 +1902,7 @@ static void syscall_dispatch_inner(registers_t *regs)
     }
 
     /* ------------------------------------------------------------------
-     * SYS_READDIR(141): index-addressed directory enumeration.
+     * SYS_READDIR(1141): index-addressed directory enumeration.
      * EBX = path, ECX = index, EDX = struct dirent *.
      * Returns 1 if filled, 0 if index past end, -1 on error.
      * Wraps vfs_complete; bounded by an internal collector since vfs_complete
@@ -1961,7 +1961,7 @@ static void syscall_dispatch_inner(registers_t *regs)
     }
 
     /* ------------------------------------------------------------------
-     * SYS_GETKEY(200): raw single-char keyboard read - no echo, no
+     * SYS_GETKEY(1200): raw single-char keyboard read - no echo, no
      * line-buffering.  Returns raw char value including arrow sentinels
      * (0x80-0x83) as unsigned bytes in EAX.
      * ------------------------------------------------------------------ */
@@ -1973,7 +1973,7 @@ static void syscall_dispatch_inner(registers_t *regs)
     }
 
     /* ------------------------------------------------------------------
-     * SYS_PUTCH_AT(201): write an array of screen cells.
+     * SYS_PUTCH_AT(1201): write an array of screen cells.
      * EBX = pointer to tty_cell_t[], ECX = count.
      * ------------------------------------------------------------------ */
     case SYS_PUTCH_AT: {
@@ -2081,7 +2081,7 @@ static void syscall_dispatch_inner(registers_t *regs)
     }
 
     /* ------------------------------------------------------------------
-     * SYS_SET_CURSOR(202): move cursor.
+     * SYS_SET_CURSOR(1202): move cursor.
      * EBX = col, ECX = row.
      * ------------------------------------------------------------------ */
     case SYS_SET_CURSOR: {
@@ -2098,7 +2098,7 @@ static void syscall_dispatch_inner(registers_t *regs)
     }
 
     /* ------------------------------------------------------------------
-     * SYS_TTY_CLEAR(203): fill screen with spaces.
+     * SYS_TTY_CLEAR(1203): fill screen with spaces.
      * EBX = VGA colour attribute (e.g. 0x07 = white-on-black).
      * ------------------------------------------------------------------ */
     case SYS_TTY_CLEAR: {
@@ -2123,7 +2123,7 @@ static void syscall_dispatch_inner(registers_t *regs)
     }
 
     /* ------------------------------------------------------------------
-     * SYS_TERM_SIZE(204): query terminal dimensions.
+     * SYS_TERM_SIZE(1204): query terminal dimensions.
      * Returns EAX = (cols << 16) | rows.
      * ------------------------------------------------------------------ */
     case SYS_TERM_SIZE: {
@@ -2151,7 +2151,7 @@ static void syscall_dispatch_inner(registers_t *regs)
     }
 
     /* ------------------------------------------------------------------
-     * SYS_WRITE_FILE(205): create or overwrite a VFS file.
+     * SYS_WRITE_FILE(1205): create or overwrite a VFS file.
      * EBX = path, ECX = buf, EDX = len.
      * Returns 0 on success, (uint32_t)-1 on error.
      * ------------------------------------------------------------------ */
@@ -2165,7 +2165,7 @@ static void syscall_dispatch_inner(registers_t *regs)
     }
 
     /* ------------------------------------------------------------------
-     * SYS_LS_DIR(206): list a VFS directory into a text buffer.
+     * SYS_LS_DIR(1206): list a VFS directory into a text buffer.
      * EBX = path, ECX = buf, EDX = bufsz.
      * Returns bytes written.
      * ------------------------------------------------------------------ */
@@ -2182,7 +2182,7 @@ static void syscall_dispatch_inner(registers_t *regs)
     }
 
     /* ------------------------------------------------------------------
-     * SYS_DISK_INFO(207): write detected drive info as text.
+     * SYS_DISK_INFO(1207): write detected drive info as text.
      * EBX = buf, ECX = bufsz.
      * Returns bytes written.
      * ------------------------------------------------------------------ */
@@ -2221,7 +2221,7 @@ static void syscall_dispatch_inner(registers_t *regs)
     }
 
     /* ------------------------------------------------------------------
-     * SYS_PCI_INFO(239): render pci_devices[] as text.
+     * SYS_PCI_INFO(1239): render pci_devices[] as text.
      * EBX = buf, ECX = bufsz.  Returns bytes written.
      * ------------------------------------------------------------------ */
     case SYS_PCI_INFO: {
@@ -2276,7 +2276,7 @@ static void syscall_dispatch_inner(registers_t *regs)
     }
 
     /* ------------------------------------------------------------------
-     * SYS_NET_INFO(253): render active Ethernet netdev state as text.
+     * SYS_NET_INFO(1253): render active Ethernet netdev state as text.
      * EBX = buf, ECX = bufsz.  Returns bytes written.
      * ------------------------------------------------------------------ */
     case SYS_NET_INFO: {
@@ -2287,7 +2287,7 @@ static void syscall_dispatch_inner(registers_t *regs)
     }
 
     /* ------------------------------------------------------------------
-     * SYS_NET_CTL(254): control active Ethernet/lwIP state.
+     * SYS_NET_CTL(1254): control active Ethernet/lwIP state.
      * EBX = NET_CTL_* command. Returns 0 on success, -1 on error.
      * ------------------------------------------------------------------ */
     case SYS_NET_CTL: {
@@ -2295,7 +2295,7 @@ static void syscall_dispatch_inner(registers_t *regs)
         break;
     }
 
-    /* SYS_NET_CONFIG(286): EBX = net_cfg_t * -- DHCP or a static IPv4 config. */
+    /* SYS_NET_CONFIG(1286): EBX = net_cfg_t * -- DHCP or a static IPv4 config. */
     case SYS_NET_CONFIG: {
         const net_cfg_t *cfg = (const net_cfg_t *)(uintptr_t)regs->ebx;
         if (!cfg) { regs->eax = (uint32_t)-1; break; }
@@ -2304,7 +2304,7 @@ static void syscall_dispatch_inner(registers_t *regs)
     }
 
     /* ------------------------------------------------------------------
-     * SYS_WGET(255): fetch an http:// URL and write the body to a VFS path.
+     * SYS_WGET(1255): fetch an http:// URL and write the body to a VFS path.
      * EBX = url, ECX = outpath (user pointers; same direct-use convention as
      * SYS_OPEN).  Returns bytes saved (>=0), or negative: -1 fetch/parse
      * error, -2 write error, -(status) for a non-2xx HTTP status.
@@ -2330,7 +2330,7 @@ static void syscall_dispatch_inner(registers_t *regs)
     }
 
     /* ------------------------------------------------------------------
-     * SYS_SOCKET(280): create a TCP/IPv4 socket -> fd.
+     * SYS_SOCKET(359): create a TCP/IPv4 socket -> fd.
      * EBX = domain (AF_INET), ECX = type (SOCK_STREAM), EDX = protocol.
      * Allocates a ksock + a FD_KIND_SOCKET fd; read/write/close then work on
      * the fd directly.  Returns the fd, or -1 (bad args / pool or fd full).
@@ -2354,7 +2354,7 @@ static void syscall_dispatch_inner(registers_t *regs)
     }
 
     /* ------------------------------------------------------------------
-     * SYS_CONNECT(281): connect a socket fd to an address.
+     * SYS_CONNECT(362): connect a socket fd to an address.
      * EBX = fd, ECX = const struct sockaddr_in* (user ptr), EDX = addrlen.
      * Blocks (yielding) until connected.  Returns 0 on success, -1 on error.
      * ------------------------------------------------------------------ */
@@ -2378,7 +2378,7 @@ static void syscall_dispatch_inner(registers_t *regs)
     }
 
     /* ------------------------------------------------------------------
-     * SYS_NET_RESOLVE(282): resolve a hostname to an IPv4 address via lwIP DNS.
+     * SYS_NET_RESOLVE(1282): resolve a hostname to an IPv4 address via lwIP DNS.
      * EBX = const char *host, ECX = unsigned char ip[4] out.
      * Returns 0 on success, -1 on failure/timeout.  (DNS is kernel-side; there
      * is no userspace resolver yet.)
@@ -2392,7 +2392,7 @@ static void syscall_dispatch_inner(registers_t *regs)
     }
 
     /* ------------------------------------------------------------------
-     * SYS_CLIP_SET(283) / SYS_CLIP_GET(284): the shared system clipboard.
+     * SYS_CLIP_SET(1283) / SYS_CLIP_GET(1284): the shared system clipboard.
      * SET: EBX=buf, ECX=len -> stores up to 1 MiB, returns bytes stored.
      * GET: EBX=buf, ECX=cap -> copies min(len,cap), returns the FULL length
      *      (so the caller can tell it was truncated and retry with a bigger buf).
@@ -2421,7 +2421,7 @@ static void syscall_dispatch_inner(registers_t *regs)
     }
 
     /* ------------------------------------------------------------------
-     * SYS_DELETE_FILE(208) / SYS_UNLINK(10): delete a VFS file.
+     * SYS_DELETE_FILE(1208) / SYS_UNLINK(10): delete a VFS file.
      * EBX = path.  POSIX unlink() is aliased onto the same handler.
      * Returns 0 on success, (uint32_t)-1 on error.
      * ------------------------------------------------------------------ */
@@ -2434,7 +2434,7 @@ static void syscall_dispatch_inner(registers_t *regs)
     }
 
     /* ------------------------------------------------------------------
-     * SYS_RENAME_FILE(209) / SYS_RENAME(38): rename/move a file or directory.
+     * SYS_RENAME_FILE(1209) / SYS_RENAME(38): rename/move a file or directory.
      * EBX = old_path, ECX = new_path.
      * Returns 0 on success, (uint32_t)-1 on error.
      * ------------------------------------------------------------------ */
@@ -2448,7 +2448,7 @@ static void syscall_dispatch_inner(registers_t *regs)
     }
 
     /* ------------------------------------------------------------------
-     * SYS_DELETE_DIR(210) / SYS_RMDIR(40): delete an empty directory.
+     * SYS_DELETE_DIR(1210) / SYS_RMDIR(40): delete an empty directory.
      * EBX = path.
      * Returns 0 on success, (uint32_t)-1 on error.
      * ------------------------------------------------------------------ */

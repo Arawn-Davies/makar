@@ -7,7 +7,7 @@ mouse-driven desktop runs; this doc keeps the architecture + the remaining queue
 
 - **PS/2 mouse driver** (`drivers/mouse.c`, IRQ12, SPSC event ring,
   `mouse_inject_packet` test hook; keyboard IRQ1 reroutes AUX bytes to it).
-- **Syscalls** `SYS_MOUSE_READ` (256), `SYS_FB_PRESENT` (257, full-frame blit).
+- **Syscalls** `SYS_MOUSE_READ` (1256), `SYS_FB_PRESENT` (1257, full-frame blit).
 - **Scancode passthrough** (`SYS_KEYBOARD_RAW(2)`): raw set-1 make+break stream
   for full-keyboard apps (the keyboard previously only delivered makes).
 - **`gui.elf`** (type `gui`): double-buffered compositor, draggable terminal
@@ -68,8 +68,8 @@ A Cosmos-style desktop on top of the existing 720p Bochs VBE framebuffer:
 - `vesa_get_fb()` → `vesa_fb_t { addr, pitch, width, height, bpp(32), rgb shifts }`
   — direct framebuffer access. `src/kernel/include/kernel/vesa.h`.
 - Fonts: `FONT8x8[128][8]`, `FONT8x16[256][16]` — for glyph rendering.
-- Graphics syscalls: **`SYS_FB_INFO` (216)** returns `(w<<16)|h` only;
-  **`SYS_DRAW_LINE` (217)** one clipped Bresenham line. That's the entire GPU ABI.
+- Graphics syscalls: **`SYS_FB_INFO` (1216)** returns `(w<<16)|h` only;
+  **`SYS_DRAW_LINE` (1217)** one clipped Bresenham line. That's the entire GPU ABI.
 - Host primitives for running a shell in a window already exist:
   `SYS_FORK(2)`, `SYS_EXECVE(11)`, `SYS_PIPE(42)`, `SYS_DUP(41)`, `SYS_DUP2(63)`,
   `SYS_WAIT4(114)`, per-task fd table.

@@ -188,25 +188,25 @@ All apps in `/Users/arawn/Makar/src/userspace/` compile to `.elf` files and are 
 - `sys_yield()` → `SYS_YIELD (158)`
 
 ### Terminal I/O
-- `sys_getkey()` → `SYS_GETKEY (200)` - raw keyboard; returns arrow sentinels 0x80–0x83
-- `sys_putch_at(cells, n)` → `SYS_PUTCH_AT (201)` - write n screen cells
-- `sys_set_cursor(col, row)` → `SYS_SET_CURSOR (202)`
-- `sys_tty_clear(clr)` → `SYS_TTY_CLEAR (203)` - fill with VGA colour
-- `sys_term_size()` → `SYS_TERM_SIZE (204)` - returns `(cols << 16) | rows`
+- `sys_getkey()` → `SYS_GETKEY (1200)` - raw keyboard; returns arrow sentinels 0x80–0x83
+- `sys_putch_at(cells, n)` → `SYS_PUTCH_AT (1201)` - write n screen cells
+- `sys_set_cursor(col, row)` → `SYS_SET_CURSOR (1202)`
+- `sys_tty_clear(clr)` → `SYS_TTY_CLEAR (1203)` - fill with VGA colour
+- `sys_term_size()` → `SYS_TERM_SIZE (1204)` - returns `(cols << 16) | rows`
 
 ### Filesystem & VFS
-- `sys_write_file(path, buf, len)` → `SYS_WRITE_FILE (205)` - create/overwrite file
-- `sys_ls_dir(path, buf, bufsz)` → `SYS_LS_DIR (206)` - enumerate directory
-- `sys_disk_info(buf, bufsz)` → `SYS_DISK_INFO (207)` - list drives
-- `sys_delete_file(path)` → `SYS_DELETE_FILE (208)`
-- `sys_rename_file(old, new)` → `SYS_RENAME_FILE (209)` (also handles directory rename)
-- `sys_delete_dir(path)` → `SYS_DELETE_DIR (210)` (errors if non-empty)
+- `sys_write_file(path, buf, len)` → `SYS_WRITE_FILE (1205)` - create/overwrite file
+- `sys_ls_dir(path, buf, bufsz)` → `SYS_LS_DIR (1206)` - enumerate directory
+- `sys_disk_info(buf, bufsz)` → `SYS_DISK_INFO (1207)` - list drives
+- `sys_delete_file(path)` → `SYS_DELETE_FILE (1208)`
+- `sys_rename_file(old, new)` → `SYS_RENAME_FILE (1209)` (also handles directory rename)
+- `sys_delete_dir(path)` → `SYS_DELETE_DIR (1210)` (errors if non-empty)
 
 ### Makar extensions (211–214)
-- `sys_write_serial(buf, len)` → `SYS_WRITE_SERIAL (211)` - COM1-only write; no framebuffer mirror. Used by `kbtester.elf`.
-- `sys_keyboard_raw(enable)` → `SYS_KEYBOARD_RAW (212)` - enable/disable raw keyboard mode (1 = raw bytes, no sentinel translation)
-- `sys_shell_clear()` → `SYS_SHELL_CLEAR (213)` - same as the shell's `clear` builtin
-- `sys_uptime()` → `SYS_UPTIME (214)` - returns the 250 Hz PIT tick counter
+- `sys_write_serial(buf, len)` → `SYS_WRITE_SERIAL (1211)` - COM1-only write; no framebuffer mirror. Used by `kbtester.elf`.
+- `sys_keyboard_raw(enable)` → `SYS_KEYBOARD_RAW (1212)` - enable/disable raw keyboard mode (1 = raw bytes, no sentinel translation)
+- `sys_shell_clear()` → `SYS_SHELL_CLEAR (1213)` - same as the shell's `clear` builtin
+- `sys_uptime()` → `SYS_UPTIME (1214)` - returns the 250 Hz PIT tick counter
 
 ## VFS API (`src/kernel/include/kernel/vfs.h`)
 

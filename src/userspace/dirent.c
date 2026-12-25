@@ -1,5 +1,5 @@
 /*
- * dirent.c -- POSIX opendir/readdir/closedir over SYS_READDIR(141).
+ * dirent.c -- POSIX opendir/readdir/closedir over SYS_READDIR(1141).
  *
  * SYS_READDIR is stateless and index-addressed: each call passes the
  * directory path and an integer index, fills a struct dirent, and

@@ -162,7 +162,8 @@ in `src/kernel/include/`:
 Both `kernel/syscall.h` (kernel-internal dispatch) and `src/userspace/syscall.h`
 (the ring-3 wrappers) **include** those headers — they never re-declare the
 numbers. Never duplicate or let the two sides drift. Allocate a new syscall
-**past the current max**, wire the wrapper, and document it in
+**past the current max** (Makar calls start at 1000; a Linux call takes its
+real i386 number), wire the wrapper, and document it in
 `docs/syscalls.md` in the same change. `int 0x80`, i386 register convention.
 
 ---

@@ -358,7 +358,7 @@ unsolicited message** — it only ever replies — which keeps the synchronous
 rendezvous deadlock-free: the server is purely reactive.
 
 The kernel piece that makes this work is **`sys_ipc_nbrecv`** (non-blocking
-receive, syscall 267): the server drains queued client requests *and* polls the
+receive, syscall 1267): the server drains queued client requests *and* polls the
 keyboard/mouse in the same loop, instead of parking in a blocking `ipc_recv`.
 It drains a **bounded** number of requests per frame (a budget), then returns to
 composite and `sys_yield` — an unbounded drain would spin forever on a couple of
@@ -391,7 +391,7 @@ a cacheable RAM back buffer), but *presenting* — copying to the framebuffer �
 the expensive step on a write-combining LFB, especially on VT-x hypervisors. So
 the server accumulates a **damage rectangle** from the frame's actual changes
 (a window moved/resized/redrew, a chrome/dock/menu band updated) and presents
-**only that rect** via `SYS_FB_PRESENT_RECT` (269) instead of the whole screen.
+**only that rect** via `SYS_FB_PRESENT_RECT` (1269) instead of the whole screen.
 The cursor is handled by a **save-under** fast path: on plain pointer motion with
 nothing else dirty, the server restores the pixels under the old cursor box and
 blits it at the new position — two tiny rect presents, no recomposite. And
@@ -509,13 +509,13 @@ top bar keeps only the brand, focused title, and the power icon.
 
 **Change-password dialog** (`show_passwd_dialog`): a centred modal with masked
 Current / New / Confirm fields (`ui_password`, Tab cycles, Esc cancels). OK
-calls **`SYS_PASSWD`** (`sys_passwd`, syscall 270) → `shadow_verify` the old
+calls **`SYS_PASSWD`** (`sys_passwd`, syscall 1270) → `shadow_verify` the old
 password then `shadow_set_password` the new one; it needs a writable (installed)
 rootfs and reports "current password incorrect" / mismatch inline.
 
 **Ctrl-Alt-Del:** the kernel sets a pending flag from the keyboard IRQ; in a
 text session it opens `cad_menu`, but under the GUI the server polls
-**`SYS_CAD_PENDING`** (syscall 271, test-and-clear) every frame and opens the
+**`SYS_CAD_PENDING`** (syscall 1271, test-and-clear) every frame and opens the
 power menu instantly. Escape hatch: a *second* Ctrl-Alt-Del within ~1 s pulses
 an 8042 CPU reset from the IRQ, so a wedged GUI is still recoverable.
 
@@ -530,7 +530,7 @@ a pre-desktop fullscreen login client) — see Status.
 Launched as `gui login` (the kernel does this when no user is auto-logged-in),
 `gui.elf` shows a graphical login (`do_login`): username + masked password
 (`ui_password`) + a Log In button. Submit calls **`SYS_LOGIN`** (`sys_login`,
-syscall 266) → `auth_login` → `shadow_verify` + set the session user; on success
+syscall 1266) → `auth_login` → `shadow_verify` + set the session user; on success
 it falls through to the desktop. Login stays *inside* the server for now (it is
 tied to the session/auth handshake); lifting `do_login` into a standalone
 `login.elf` client is Phase 6b (the server would composite a fullscreen login
@@ -633,7 +633,7 @@ entry receive the letters — type them in-game the same as on a PC.
 - **Phase 6 — makx server/client split (done):** `gui.elf` is now a pure
   display server; every application (terminal, files, editor, tasks, doom) is an
   independent client process talking the makx protocol (`makx.h`) over IPC +
-  shared surfaces. Added one kernel syscall (`sys_ipc_nbrecv`, 267). The shared
+  shared surfaces. Added one kernel syscall (`sys_ipc_nbrecv`, 1267). The shared
   file dialog (`br_dialog`, in `gui_browser`) is reusable by any client.
 - **Phase 6b (todo):** lift the panel (dock + menu bar) and the login screen out
   to their own clients (the server would composite a pre-desktop fullscreen login

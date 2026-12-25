@@ -54,7 +54,8 @@ OSDev wiki, public-domain libs like stb_image/miniz) over hand-rolling.
 - **Syscall ABI is one source of truth**: numbers/signals/keys/typed structs in
   `src/kernel/include/makar_{syscalls,signals,keys,abi}.h`, included by kernel
   *and* userspace. Never duplicate or drift. Allocate new numbers past the
-  current max; document in `docs/syscalls.md`.
+  current max (Makar calls start at 1000; Linux calls keep their i386 number);
+  document in `docs/syscalls.md`.
 - Respect layering: e.g. the timer IRQ never reaches into the display layer —
   modules register tick hooks. Follow the existing seam, don't punch through it.
 - **Fallback-gate** every hypervisor/hardware-specific change (`vm_kind()`,

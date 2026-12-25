@@ -79,6 +79,11 @@ int main(int argc, char **argv)
     check(refused(syscall4(SYS_MMAP2, 0x50000000, (long)0xF0000000u, 3, 0x32)), "mmap fixed wrapping length");
     check(refused(syscall4(SYS_MMAP2, 0, (long)0x90000000u, 3, 0x22)), "mmap wrapping length");
 
+    /* Numbers musl uses that once reached a Makar call: madvise (reboot),
+     * getdents64 (shut down), tkill (installer). */
+    check(syscall3(219, 0, 0, 0) == -38 && syscall3(220, -1, 0, 0) < 0 &&
+          syscall2(238, 0, 0) < 0, "Linux numbers never reach a Makar call");
+
     long brk0 = sys_brk(0);
     check(sys_brk((void *)0xD0000000u) == brk0, "brk into the kernel");
 

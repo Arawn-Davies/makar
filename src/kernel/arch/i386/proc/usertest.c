@@ -30,7 +30,7 @@
  *   exit(0);
  *
  * Disassembly (offsets from code start, esi = runtime addr of byte 0x11):
- *   00: B8 64 00 00 00      mov  eax, 100          ; SYS_DEBUG
+ *   00: B8 4C 04 00 00      mov  eax, 1100         ; SYS_DEBUG
  *   05: BB 01 00 00 00      mov  ebx, 1            ; checkpoint 1
  *   0A: CD 80               int  0x80
  *   0C: E8 00 00 00 00      call +0                ; esi ← &byte[0x11]
@@ -40,7 +40,7 @@
  *   1C: 8D 8E 2D 00 00 00   lea  ecx, [esi+0x2D]  ; buf = &msg (0x3E-0x11=0x2D)
  *   22: BA 16 00 00 00      mov  edx, 22           ; len = 22
  *   27: CD 80               int  0x80
- *   29: B8 64 00 00 00      mov  eax, 100          ; SYS_DEBUG
+ *   29: B8 4C 04 00 00      mov  eax, 1100         ; SYS_DEBUG
  *   2E: BB 02 00 00 00      mov  ebx, 2            ; checkpoint 2
  *   33: CD 80               int  0x80
  *   35: B8 01 00 00 00      mov  eax, 1            ; SYS_EXIT
@@ -50,7 +50,7 @@
  */
 static const uint8_t user_test_bin[] = {
     /* SYS_DEBUG(1) */
-    0xB8, 0x64, 0x00, 0x00, 0x00,          /* 00: mov  eax, 100         */
+    0xB8, 0x4C, 0x04, 0x00, 0x00,          /* 00: mov  eax, 1100        */
     0xBB, 0x01, 0x00, 0x00, 0x00,          /* 05: mov  ebx, 1           */
     0xCD, 0x80,                             /* 0A: int  0x80  (CP1)      */
     /* get runtime address */
@@ -63,7 +63,7 @@ static const uint8_t user_test_bin[] = {
     0xBA, 0x16, 0x00, 0x00, 0x00,          /* 22: mov  edx, 22          */
     0xCD, 0x80,                             /* 27: int  0x80  (write)    */
     /* SYS_DEBUG(2) */
-    0xB8, 0x64, 0x00, 0x00, 0x00,          /* 29: mov  eax, 100         */
+    0xB8, 0x4C, 0x04, 0x00, 0x00,          /* 29: mov  eax, 1100        */
     0xBB, 0x02, 0x00, 0x00, 0x00,          /* 2E: mov  ebx, 2           */
     0xCD, 0x80,                             /* 33: int  0x80  (CP2)      */
     /* SYS_EXIT(0) */

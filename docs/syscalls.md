@@ -79,7 +79,7 @@ without a detailed errno. Check the wrapper before assuming Linux parity.
 | 108 | `SYS_FSTAT` | `fd, stat *` | limited Linux-shaped stat |
 | 114 | `SYS_WAIT4` | `pid, status *, options, rusage` | supports `WNOHANG`; rusage ignored |
 | 119 | `SYS_SIGRETURN` | internal | signal trampoline return |
-| 141 | `SYS_READDIR` | `path, index, dirent *` | indexed Makar syscall, libc wraps it |
+| 1141 | `SYS_READDIR` | `path, index, dirent *` | indexed Makar syscall, libc wraps it |
 | 146 | `SYS_WRITEV` | `fd, iovec *, iovcnt` | gather-write; shares the `SYS_WRITE` dispatch. musl's buffered stdio writes through this |
 | 158 | `SYS_YIELD` | none | scheduler yield |
 | 125 | `SYS_MPROTECT` | `addr, len, prot` | rewrites PTE R/W/USER over the range (`ld.so` RELRO); a frame others also hold becomes copy-on-write rather than writable; no NX on i386 |
@@ -90,14 +90,19 @@ without a detailed errno. Check the wrapper before assuming Linux parity.
 | 252 | `SYS_EXIT_GROUP` | `status` | same as exit |
 | 258 | `SYS_SET_TID_ADDRESS` | `int *` | returns pid |
 | 265 | `SYS_CLOCK_GETTIME` | `clockid, timespec *` | realtime and monotonic |
-| 274 | `SYS_VIDEO_CAPS` | – | returns `VIDEO_CAP_*` of the active display driver |
-| 275 | `SYS_HWCURSOR_DEFINE` | `argb, (w<<16)|h, (hx<<16)|hy` | upload a HW cursor sprite |
-| 276 | `SYS_HWCURSOR_MOVE` | `x, y` | move the HW cursor overlay |
-| 277 | `SYS_HWCURSOR_SHOW` | `on` | show/hide the HW cursor |
-| 278 | `SYS_VIDEO_NAME` | `buf, cap` | copy the active video backend's name into `buf` |
-| 279 | `SYS_MAKX_SERVER` | none | display-server (`gui.elf`) pid, 0 if no GUI session — the `$DISPLAY` discovery handle for makx clients |
+| 1274 | `SYS_VIDEO_CAPS` | – | returns `VIDEO_CAP_*` of the active display driver |
+| 1275 | `SYS_HWCURSOR_DEFINE` | `argb, (w<<16)|h, (hx<<16)|hy` | upload a HW cursor sprite |
+| 1276 | `SYS_HWCURSOR_MOVE` | `x, y` | move the HW cursor overlay |
+| 1277 | `SYS_HWCURSOR_SHOW` | `on` | show/hide the HW cursor |
+| 1278 | `SYS_VIDEO_NAME` | `buf, cap` | copy the active video backend's name into `buf` |
+| 1279 | `SYS_MAKX_SERVER` | none | display-server (`gui.elf`) pid, 0 if no GUI session — the `$DISPLAY` discovery handle for makx clients |
 
 ## Makar Extension Ranges
+
+Makar's own calls are numbered from 1000. Everything below belongs to Linux
+i386: a hosted libc issues those numbers itself, so a Makar call there would run
+by accident (before this split, musl's `madvise` was Makar's reboot). A Linux
+call Makar lacks returns `-ENOSYS`.
 
 Makar extensions provide functionality that would normally be handled by
 termios, ioctl, framebuffer drivers, devfs, procfs, or shell helpers on a
@@ -116,8 +121,8 @@ These support text-mode and framebuffer apps without a termios layer:
 - query terminal size
 - query framebuffer geometry
 - draw framebuffer lines
-- present a full-frame back buffer (`SYS_FB_PRESENT`, 257) or just a sub-rect of
-  it (`SYS_FB_PRESENT_RECT`, 269 — lets the compositor refresh the cursor box
+- present a full-frame back buffer (`SYS_FB_PRESENT`, 1257) or just a sub-rect of
+  it (`SYS_FB_PRESENT_RECT`, 1269 — lets the compositor refresh the cursor box
   without re-pushing the whole frame)
 - set caret style
 - clear using shell/default colors
@@ -136,10 +141,10 @@ See `kernel/surface.h` for the lifetime model.
 
 | Number | Name | Arguments | Returns |
 | --- | --- | --- | --- |
-| 259 | `SYS_SURFACE_CREATE` | `w, h` | surface id (`>=0`) holding a creator ref, or `-1` |
-| 262 | `SYS_SURFACE_MAP` | `id` | base user address, or `0`/`NULL` on failure |
-| 263 | `SYS_SURFACE_INFO` | `id` | `(w << 16) | h`, or `-1` for a bad id |
-| 264 | `SYS_SURFACE_DESTROY` | `id` | drop the creator ref; `0` ok, `-1` error |
+| 1259 | `SYS_SURFACE_CREATE` | `w, h` | surface id (`>=0`) holding a creator ref, or `-1` |
+| 1262 | `SYS_SURFACE_MAP` | `id` | base user address, or `0`/`NULL` on failure |
+| 1263 | `SYS_SURFACE_INFO` | `id` | `(w << 16) | h`, or `-1` for a bad id |
+| 1264 | `SYS_SURFACE_DESTROY` | `id` | drop the creator ref; `0` ok, `-1` error |
 
 A surface stays alive while its creator reference is held **or** any task still
 has it mapped; its frames are reclaimed once neither holds. Each mapping holds
@@ -157,10 +162,10 @@ shared surface); `docs/gui.md` describes the makx protocol layered on top.
 
 | Number | Name | Arguments | Returns |
 | --- | --- | --- | --- |
-| 249 | `SYS_IPC_SEND` | `dst, msg` | `0` ok, `-ESRCH`/`-EINVAL`/`-EFAULT` |
-| 250 | `SYS_IPC_RECV` | `from, out` | `0` ok (blocks until a sender), or `-err` |
-| 251 | `SYS_IPC_SENDREC` | `dst, msg` | atomic send-then-await-reply (RPC) |
-| 267 | `SYS_IPC_NBRECV` | `from, out` | `0` if a message was queued, else `-EAGAIN` (`-11`); never blocks |
+| 1249 | `SYS_IPC_SEND` | `dst, msg` | `0` ok, `-ESRCH`/`-EINVAL`/`-EFAULT` |
+| 1250 | `SYS_IPC_RECV` | `from, out` | `0` ok (blocks until a sender), or `-err` |
+| 1251 | `SYS_IPC_SENDREC` | `dst, msg` | atomic send-then-await-reply (RPC) |
+| 1267 | `SYS_IPC_NBRECV` | `from, out` | `0` if a message was queued, else `-EAGAIN` (`-11`); never blocks |
 
 `SYS_IPC_NBRECV` lets a server (the makx display server) drain queued client
 requests in the same loop it polls hardware input, instead of parking in a
@@ -200,9 +205,9 @@ Networking currently uses a monolithic lwIP integration over the kernel
 
 | Syscall | Number | Purpose |
 |---|---:|---|
-| `SYS_NET_INFO` | 253 | render active Ethernet/lwIP state into a caller buffer |
-| `SYS_NET_CTL` | 254 | run a network control command |
-| `SYS_WGET` | 255 | fetch an `http://` URL (EBX) and write the body to a VFS path (ECX); returns bytes saved, or negative on error (`-(status)` for a non-2xx reply) |
+| `SYS_NET_INFO` | 1253 | render active Ethernet/lwIP state into a caller buffer |
+| `SYS_NET_CTL` | 1254 | run a network control command |
+| `SYS_WGET` | 1255 | fetch an `http://` URL (EBX) and write the body to a VFS path (ECX); returns bytes saved, or negative on error (`-(status)` for a non-2xx reply) |
 
 `SYS_NET_CTL` accepts these command values from `src/userspace/syscall.h`:
 
@@ -233,14 +238,14 @@ than user/credential based.
 
 | Syscall | Args | Returns |
 |---|---|---|
-| 260 `SYS_LOGOUT` | — | end the root login session; `0` ok, `-1` |
-| 266 `SYS_LOGIN` | `user, pass` | `shadow_verify` + set session user; `0` ok, `-1` bad creds |
-| 270 `SYS_PASSWD` | `old, new` | change the current session user's password (`shadow_verify` old + `shadow_set_password` new); `0` ok, `-2` wrong current password, `-1` otherwise (bad args / read-only live rootfs) |
-| 271 `SYS_CAD_PENDING` | — | test-and-clear the Ctrl-Alt-Del flag; `1` if it was pressed. The GUI server polls it each frame to open its power menu |
-| 272 `SYS_PTY_WINSIZE` | `fd, (cols<<16)\|rows` | publish a pty window size onto a pipe fd so a piped child's `SYS_TERM_SIZE` reports it (GUI terminal → shell); `0` ok, `-1` if not a pipe |
-| 273 `SYS_INSTALL_EXEC` | `cmd, ptr` | stepped headless installer for the GUI front-end (`mxinstall.elf`). `cmd`: `0` begin(`install_params_t*`), `1` step(`install_progress_t*`, copies one file), `2` finish(`install_params_t*`), `3` list-drives(`install_drive_t[4]`). Returns the engine result (see `kernel/installer.h`). Runs preemptibly so the compositor stays live during the copy |
-| 285 `SYS_SETTIME` | `(year<<16)\|(mon<<8)\|day, (hour<<16)\|(min<<8)\|sec` | set the wall clock by writing the CMOS RTC (`rtc_write`). Fields are range-checked (year 1970–2099, mon 1–12, day 1–31, hour ≤ 23, min/sec ≤ 59); `0` ok, `-1` on any bad field (the RTC is left untouched). Because `SYS_GETTIMEOFDAY`/`SYS_CLOCK_GETTIME` read the RTC live, the new time takes effect immediately. Backs **Settings → Date & Time** |
-| 286 `SYS_NET_CONFIG` | `const net_cfg_t *` | apply a network configuration (`net_lwip_config`): `dhcp != 0` (re)starts DHCP and ignores the address fields; otherwise the four dotted-quad octet arrays set a static IPv4 address + netmask + gateway + DNS server on the live lwIP netif. `0` ok, `-1` if the stack isn't ready or the pointer is null. `net_cfg_t` is defined in `makar_abi.h`. Backs **Settings → Network** |
+| 1260 `SYS_LOGOUT` | — | end the root login session; `0` ok, `-1` |
+| 1266 `SYS_LOGIN` | `user, pass` | `shadow_verify` + set session user; `0` ok, `-1` bad creds |
+| 1270 `SYS_PASSWD` | `old, new` | change the current session user's password (`shadow_verify` old + `shadow_set_password` new); `0` ok, `-2` wrong current password, `-1` otherwise (bad args / read-only live rootfs) |
+| 1271 `SYS_CAD_PENDING` | — | test-and-clear the Ctrl-Alt-Del flag; `1` if it was pressed. The GUI server polls it each frame to open its power menu |
+| 1272 `SYS_PTY_WINSIZE` | `fd, (cols<<16)\|rows` | publish a pty window size onto a pipe fd so a piped child's `SYS_TERM_SIZE` reports it (GUI terminal → shell); `0` ok, `-1` if not a pipe |
+| 1273 `SYS_INSTALL_EXEC` | `cmd, ptr` | stepped headless installer for the GUI front-end (`mxinstall.elf`). `cmd`: `0` begin(`install_params_t*`), `1` step(`install_progress_t*`, copies one file), `2` finish(`install_params_t*`), `3` list-drives(`install_drive_t[4]`). Returns the engine result (see `kernel/installer.h`). Runs preemptibly so the compositor stays live during the copy |
+| 1285 `SYS_SETTIME` | `(year<<16)\|(mon<<8)\|day, (hour<<16)\|(min<<8)\|sec` | set the wall clock by writing the CMOS RTC (`rtc_write`). Fields are range-checked (year 1970–2099, mon 1–12, day 1–31, hour ≤ 23, min/sec ≤ 59); `0` ok, `-1` on any bad field (the RTC is left untouched). Because `SYS_GETTIMEOFDAY`/`SYS_CLOCK_GETTIME` read the RTC live, the new time takes effect immediately. Backs **Settings → Date & Time** |
+| 1286 `SYS_NET_CONFIG` | `const net_cfg_t *` | apply a network configuration (`net_lwip_config`): `dhcp != 0` (re)starts DHCP and ignores the address fields; otherwise the four dotted-quad octet arrays set a static IPv4 address + netmask + gateway + DNS server on the live lwIP netif. `0` ok, `-1` if the stack isn't ready or the pointer is null. `net_cfg_t` is defined in `makar_abi.h`. Backs **Settings → Network** |
 
 `SYS_LOGIN` backs the GUI graphical login (`gui.elf`'s `do_login`); `SYS_PASSWD`
 backs its change-password dialog (the power menu's "Change password..."). Both
@@ -265,7 +270,7 @@ VT/app-tab syscalls support the userspace multiplexer:
 | `SYS_VT_SETNAME` | name the current VT/app tab |
 | `SYS_VT_GETNAME` | read a VT/app tab name |
 
-`SYS_VT_TAKE_APP` is currently number 248. It was moved off 243 so Linux i386
+`SYS_VT_TAKE_APP` is number 1248. It was moved off 243 so Linux i386
 `set_thread_area` could use its standard number.
 
 There are **nine user-visible VT slots** (kernel slots 0–8) plus a hidden root

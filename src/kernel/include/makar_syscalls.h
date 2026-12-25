@@ -23,7 +23,7 @@
 #define SYS_WRITE      4    /* ssize_t write(int fd, const void *buf, size_t)   */
 #define SYS_OPEN       5    /* int open(const char *path, int flags)            */
 #define SYS_CLOSE      6    /* int close(int fd)                                */
-#define SYS_UNLINK     10   /* int unlink(const char *path)  -- alias of 208    */
+#define SYS_UNLINK     10   /* int unlink(const char *path)  -- alias of 1208    */
 #define SYS_EXECVE     11   /* int execve(const char *path, char *const argv[], char *const envp[]) */
 #define SYS_CHDIR      12   /* int chdir(const char *path) -- set calling task's cwd */
 #define SYS_LSEEK      19   /* off_t lseek(int fd, off_t offset, int whence)   */
@@ -48,54 +48,56 @@
 #define SYS_SET_THREAD_AREA 243 /* int set_thread_area(struct user_desc*) -- TLS    */
 #define SYS_EXIT_GROUP    252   /* void exit_group(int status) -- == exit           */
 #define SYS_SET_TID_ADDRESS 258 /* int set_tid_address(int *tidptr) -> tid          */
-#define SYS_LOGOUT          260 /* int logout(void) - end root login session        */
-#define SYS_GUI_CLOSE       261 /* int gui_close(void) - return to root text mode   */
-#define SYS_LOGIN           266 /* int login(const char *user, const char *pass)    */
+#define SYS_LOGOUT          1260 /* int logout(void) - end root login session        */
+#define SYS_GUI_CLOSE       1261 /* int gui_close(void) - return to root text mode   */
+#define SYS_LOGIN           1266 /* int login(const char *user, const char *pass)    */
 #define SYS_SIGNAL     48   /* sig_handler_t signal(int signo, sig_handler_t)   */
 #define SYS_STAT      106   /* int stat(const char *path, struct stat *st)      */
 #define SYS_FSTAT     108   /* int fstat(int fd, struct stat *st)               */
-#define SYS_READDIR   141   /* int readdir(path, idx, struct dirent *)          */
+#define SYS_READDIR   1141   /* int readdir(path, idx, struct dirent *)          */
 #define SYS_SIGRETURN  119  /* void sigreturn(void) -- not for direct use      */
-#define SYS_DEBUG      100  /* void debug(uint32_t cp)      [Makar ext]         */
+#define SYS_DEBUG      1100  /* void debug(uint32_t cp)      [Makar ext]         */
 #define SYS_YIELD      158  /* void sched_yield(void)                           */
-/* Makar display/input extensions (200+) */
-#define SYS_GETKEY     200  /* int getkey(void)  - raw single-char keyboard     */
-#define SYS_PUTCH_AT   201  /* int putch_at(tty_cell_t*, uint32_t n)            */
-#define SYS_SET_CURSOR 202  /* void set_cursor(uint32_t col, uint32_t row)      */
-#define SYS_TTY_CLEAR  203  /* void tty_clear(uint8_t clr)                      */
-#define SYS_TERM_SIZE  204  /* uint32_t term_size() → (cols<<16)|rows           */
-#define SYS_WRITE_FILE 205  /* int write_file(path, buf, len)                   */
-#define SYS_LS_DIR     206  /* int ls_dir(path, buf, bufsz) → bytes written     */
-#define SYS_DISK_INFO    207  /* int disk_info(buf, bufsz) → bytes written        */
-#define SYS_DELETE_FILE  208  /* int delete_file(path)                            */
-#define SYS_RENAME_FILE  209  /* int rename_file(old_path, new_path)              */
-#define SYS_DELETE_DIR   210  /* int delete_dir(path)                             */
-#define SYS_WRITE_SERIAL 211  /* ssize_t write_serial(const void *buf, size_t len)*/
-#define SYS_KEYBOARD_RAW 212  /* void keyboard_raw(int on)   - see keyboard.h     */
-#define SYS_SHELL_CLEAR  213  /* void shell_clear(void)     - same as `clear`     */
-#define SYS_UPTIME       214  /* uint32_t uptime_ticks(void) - 100 Hz timer ticks */
-#define SYS_GETCWD       215  /* int getcwd(char *buf, size_t size) - copy task cwd */
-#define SYS_FB_INFO      216  /* uint32_t fb_info(void) - VESA only; 0 if VGA-only.
+/* Makar extensions: 1000 + n.  Linux i386 owns everything below 1000, and a
+ * hosted libc uses it: musl's madvise(219), getdents64(220) and tkill(238) must
+ * never land on a Makar call.  Add new extensions past the highest here. */
+#define SYS_GETKEY     1200  /* int getkey(void)  - raw single-char keyboard     */
+#define SYS_PUTCH_AT   1201  /* int putch_at(tty_cell_t*, uint32_t n)            */
+#define SYS_SET_CURSOR 1202  /* void set_cursor(uint32_t col, uint32_t row)      */
+#define SYS_TTY_CLEAR  1203  /* void tty_clear(uint8_t clr)                      */
+#define SYS_TERM_SIZE  1204  /* uint32_t term_size() → (cols<<16)|rows           */
+#define SYS_WRITE_FILE 1205  /* int write_file(path, buf, len)                   */
+#define SYS_LS_DIR     1206  /* int ls_dir(path, buf, bufsz) → bytes written     */
+#define SYS_DISK_INFO    1207  /* int disk_info(buf, bufsz) → bytes written        */
+#define SYS_DELETE_FILE  1208  /* int delete_file(path)                            */
+#define SYS_RENAME_FILE  1209  /* int rename_file(old_path, new_path)              */
+#define SYS_DELETE_DIR   1210  /* int delete_dir(path)                             */
+#define SYS_WRITE_SERIAL 1211  /* ssize_t write_serial(const void *buf, size_t len)*/
+#define SYS_KEYBOARD_RAW 1212  /* void keyboard_raw(int on)   - see keyboard.h     */
+#define SYS_SHELL_CLEAR  1213  /* void shell_clear(void)     - same as `clear`     */
+#define SYS_UPTIME       1214  /* uint32_t uptime_ticks(void) - 100 Hz timer ticks */
+#define SYS_GETCWD       1215  /* int getcwd(char *buf, size_t size) - copy task cwd */
+#define SYS_FB_INFO      1216  /* uint32_t fb_info(void) - VESA only; 0 if VGA-only.
                                 * Returns (width << 16) | height when available. */
-#define SYS_DRAW_LINE    217  /* int draw_line(uint32_t xy0, uint32_t xy1,
+#define SYS_DRAW_LINE    1217  /* int draw_line(uint32_t xy0, uint32_t xy1,
                                 *               uint32_t rgb)
                                 * Bresenham line in framebuffer pixels.  Coords
                                 * packed (x << 16) | y.  Returns 0 on success,
                                 * (uint32_t)-1 if pixel mode unavailable.
                                 * Clipped to drawable area (status row excluded). */
-#define SYS_CARET_STYLE  218  /* uint32_t caret_style(uint32_t style) - set the
+#define SYS_CARET_STYLE  1218  /* uint32_t caret_style(uint32_t style) - set the
                                 * VESA caret style (0=line, 2=flashing block),
                                 * returns the previous style.  No-op (returns 0)
                                 * in VGA-text mode.  Used by vix.elf. */
-#define SYS_MOUSE_READ   256  /* uint32_t mouse_read(void) - pop one PS/2 mouse
+#define SYS_MOUSE_READ   1256  /* uint32_t mouse_read(void) - pop one PS/2 mouse
                                 * event; 0 if none.  Packed: bit31=valid,
                                 * bits0-2 buttons (L/R/M), bits8-15 dx int8,
                                 * bits16-23 dy int8 (+y down). */
-#define SYS_FB_PRESENT   257  /* int fb_present(const void *backbuf) - blit a
+#define SYS_FB_PRESENT   1257  /* int fb_present(const void *backbuf) - blit a
                                 * width*height*32bpp (pitch=width*4) user back
                                 * buffer full-frame to the framebuffer.  0 ok,
                                 * -1 if no pixel FB / not focused. */
-#define SYS_FB_PRESENT_RECT 269 /* int fb_present_rect(buf, (x<<16)|y, (w<<16)|h):
+#define SYS_FB_PRESENT_RECT 1269 /* int fb_present_rect(buf, (x<<16)|y, (w<<16)|h):
                                 * blit only that sub-rect of the full-frame back
                                 * buffer.  Lets the WM update the cursor without
                                 * re-pushing the whole frame.  0 ok, -1 as above. */
@@ -104,26 +106,26 @@
  * A window manager creates a surface, a forked graphical child maps the same
  * physical frames by id, both draw into it; the WM composites.  See
  * docs/syscalls.md. */
-#define SYS_SURFACE_CREATE  259 /* int surface_create(int w, int h) -> id / -1   */
-#define SYS_SURFACE_MAP     262 /* void *surface_map(int id) -> addr / NULL       */
-#define SYS_SURFACE_INFO    263 /* uint32_t surface_info(int id) -> (w<<16)|h /-1 */
-#define SYS_SURFACE_DESTROY 264 /* int surface_destroy(int id) -> 0 / -1          */
-#define SYS_SURFACE_UNMAP   268 /* int surface_unmap(int id) -> 0/-1 (resize realloc) */
+#define SYS_SURFACE_CREATE  1259 /* int surface_create(int w, int h) -> id / -1   */
+#define SYS_SURFACE_MAP     1262 /* void *surface_map(int id) -> addr / NULL       */
+#define SYS_SURFACE_INFO    1263 /* uint32_t surface_info(int id) -> (w<<16)|h /-1 */
+#define SYS_SURFACE_DESTROY 1264 /* int surface_destroy(int id) -> 0 / -1          */
+#define SYS_SURFACE_UNMAP   1268 /* int surface_unmap(int id) -> 0/-1 (resize realloc) */
 
 /* Change the *current session user's* password (graphical passwd dialog).
  * Verifies `old` against /etc/shadow then sets `new`.  Returns 0 ok, -2 if the
  * current password is wrong, -1 otherwise (bad args / read-only live rootfs). */
-#define SYS_PASSWD          270 /* int passwd(const char *old, const char *new)    */
-#define SYS_CAD_PENDING     271 /* int cad_pending(void) - test+clear Ctrl-Alt-Del */
-#define SYS_PTY_WINSIZE     272 /* int pty_winsize(int fd, (cols<<16)|rows) - set a
+#define SYS_PASSWD          1270 /* int passwd(const char *old, const char *new)    */
+#define SYS_CAD_PENDING     1271 /* int cad_pending(void) - test+clear Ctrl-Alt-Del */
+#define SYS_PTY_WINSIZE     1272 /* int pty_winsize(int fd, (cols<<16)|rows) - set a
                                  * pipe's pty window size (GUI terminal -> child) */
-#define SYS_INSTALL_EXEC    273 /* int install_exec(cmd, ptr) - stepped headless
+#define SYS_INSTALL_EXEC    1273 /* int install_exec(cmd, ptr) - stepped headless
                                  * installer for the GUI front-end.  EBX cmd:
                                  * 0=begin(params*) 1=step(progress*) 2=finish(params*).
                                  * Returns the engine's int result (see installer.h). */
 
 /*
- * Admin syscalls (219..229).
+ * Admin syscalls (1219..1229).
  *
  * Each gates on task_is_admin() (always true today; future login model
  * tightens this).  Side-effect semantics + arg validation live in
@@ -138,69 +140,69 @@
  *   -1    permission denied OR generic failure
  *   <-1   admin-helper-specific negative errno
  */
-#define SYS_REBOOT         219  /* int reboot(void) - noreturn on success */
-#define SYS_SHUTDOWN       220  /* int shutdown(void) - noreturn on success */
-#define SYS_SETMODE        221  /* int setmode(const char *mode) */
-#define SYS_FGCOL          222  /* int fgcol(const char *colour) */
-#define SYS_BGCOL          223  /* int bgcol(const char *colour) */
-#define SYS_EJECT          224  /* int eject(void) */
-#define SYS_MOUNT          225  /* int mount(const char *dev, const char *mnt) */
-#define SYS_UMOUNT         226  /* int umount(const char *target) -- NULL ok */
-#define SYS_MKFS           227  /* int mkfs(const char *dev, const char *fstype) */
-#define SYS_SCHED_QUANTUM  228  /* int sched_quantum(int new_value) -- <0 = query */
-#define SYS_VERBOSE        229  /* int verbose(int onoff) -- 1/0/-1 */
-#define SYS_SHELL_READY    231  /* void shell_ready_marker(void) - emit the
+#define SYS_REBOOT         1219  /* int reboot(void) - noreturn on success */
+#define SYS_SHUTDOWN       1220  /* int shutdown(void) - noreturn on success */
+#define SYS_SETMODE        1221  /* int setmode(const char *mode) */
+#define SYS_FGCOL          1222  /* int fgcol(const char *colour) */
+#define SYS_BGCOL          1223  /* int bgcol(const char *colour) */
+#define SYS_EJECT          1224  /* int eject(void) */
+#define SYS_MOUNT          1225  /* int mount(const char *dev, const char *mnt) */
+#define SYS_UMOUNT         1226  /* int umount(const char *target) -- NULL ok */
+#define SYS_MKFS           1227  /* int mkfs(const char *dev, const char *fstype) */
+#define SYS_SCHED_QUANTUM  1228  /* int sched_quantum(int new_value) -- <0 = query */
+#define SYS_VERBOSE        1229  /* int verbose(int onoff) -- 1/0/-1 */
+#define SYS_SHELL_READY    1231  /* void shell_ready_marker(void) - emit the
                                  * `[shell:ready vt=N]` sync marker on COM1
                                  * if g_serial_verbose; no-op otherwise.
                                  * Userspace shell calls this before each
                                  * prompt so the in-guest test drivers'
                                  * serial sync keeps working unchanged. */
-#define SYS_CURSOR_POS     232  /* uint32_t cursor_pos(void) -> (col<<16)|row */
-#define SYS_VT_ENTER       233  /* int vt_enter(int focus_new) - attach this task
+#define SYS_CURSOR_POS     1232  /* uint32_t cursor_pos(void) -> (col<<16)|row */
+#define SYS_VT_ENTER       1233  /* int vt_enter(int focus_new) - attach this task
                                  * as a makmux shell on the next VT slot. */
-#define SYS_VT_CLOSE       234  /* int vt_close(pid_t pid) - close task's VT */
-#define SYS_VT_OPEN_REQUEST 235 /* int vt_open_request(void) - consume Alt+T */
-#define SYS_VT_STATE       236 /* uint32_t vt_state(void) -> active<<16 | mask */
-#define SYS_VT_CLOCK_REQUEST 237 /* int vt_clock_request(void) - consume Alt+F5 */
-#define SYS_PCI_INFO         239 /* int pci_info(char *buf, uint32_t bufsz) - render
+#define SYS_VT_CLOSE       1234  /* int vt_close(pid_t pid) - close task's VT */
+#define SYS_VT_OPEN_REQUEST 1235 /* int vt_open_request(void) - consume Alt+T */
+#define SYS_VT_STATE       1236 /* uint32_t vt_state(void) -> active<<16 | mask */
+#define SYS_VT_CLOCK_REQUEST 1237 /* int vt_clock_request(void) - consume Alt+F5 */
+#define SYS_PCI_INFO         1239 /* int pci_info(char *buf, uint32_t bufsz) - render
                                   * pci_devices[] as text.  Returns bytes written. */
-#define SYS_INSTALL          238 /* int install(void) - run the Limine installer TUI;
+#define SYS_INSTALL          1238 /* int install(void) - run the Limine installer TUI;
                                   * blocks the calling task until the installer
                                   * exits.  Returns 0 on success, -1 otherwise. */
-#define SYS_GETHOSTNAME    230  /* int gethostname(char *buf, size_t size) - read
+#define SYS_GETHOSTNAME    1230  /* int gethostname(char *buf, size_t size) - read
                                  * /etc/hostname (or fallback "makar"), copy up
                                  * to size-1 bytes, NUL-terminate.  Returns
                                  * strlen on success, -1 if buf invalid. */
-#define SYS_WHOAMI         247  /* int whoami(char *buf, size_t size) - copy the
+#define SYS_WHOAMI         1247  /* int whoami(char *buf, size_t size) - copy the
                                  * current session's username (auth_current_user,
                                  * "user" on live boots) up to size-1 bytes,
                                  * NUL-terminate.  Returns strlen, -1 if invalid. */
-#define SYS_STATUSBAR      241  /* int statusbar(int cmd) - reserve/free the bottom
+#define SYS_STATUSBAR      1241  /* int statusbar(int cmd) - reserve/free the bottom
                                  * status row (mechanism for userspace statusbar.elf).
                                  * cmd: 1=enable (reserve), 0=disable (free), <0=query.
                                  * Returns the resulting enabled state (0/1). */
-#define SYS_VT_OPEN_APP    242  /* int vt_open_app(const char *path) - open an app
+#define SYS_VT_OPEN_APP    1242  /* int vt_open_app(const char *path) - open an app
                                  * in a named tab: switch to it if it exists, else
                                  * queue for makmux to spawn.  Returns 1/0. */
-#define SYS_VT_TAKE_APP    248  /* int vt_take_app(char *buf, int cap) - makmux
+#define SYS_VT_TAKE_APP    1248  /* int vt_take_app(char *buf, int cap) - makmux
                                  * drains one queued app path.  Returns 1/0. */
-#define SYS_VT_SETNAME     244  /* int vt_setname(const char *name) - name the
+#define SYS_VT_SETNAME     1244  /* int vt_setname(const char *name) - name the
                                  * calling task's VT tab (shown in the status bar). */
-#define SYS_VT_GETNAME     245  /* int vt_getname(int slot, char *buf, int cap) -
+#define SYS_VT_GETNAME     1245  /* int vt_getname(int slot, char *buf, int cap) -
                                  * copy slot's tab name (empty for unnamed VT
                                  * shells).  Returns strlen.  Used by statusbar. */
-#define SYS_STATFS         246  /* int statfs(uint32_t *total_kb, uint32_t *free_kb)
+#define SYS_STATFS         1246  /* int statfs(uint32_t *total_kb, uint32_t *free_kb)
                                  * rootfs usage in KiB (ext2 only).  Returns 0/-1. */
 
 /* Microkernel IPC (MINIX-style synchronous message passing).  ebx = endpoint
  * pid (or IPC_ANY for recv), ecx = ipc_msg_t*.  See kernel/ipc.h. */
-#define SYS_IPC_SEND       249  /* int ipc_send(int dst, const ipc_msg_t *)        */
-#define SYS_IPC_RECV       250  /* int ipc_recv(int from, ipc_msg_t *)             */
-#define SYS_IPC_SENDREC    251  /* int ipc_sendrec(int dst, ipc_msg_t *)           */
-#define SYS_IPC_NBRECV     267  /* int ipc_nbrecv(int from, ipc_msg_t *) -> 0/-EAGAIN */
-#define SYS_NET_INFO       253  /* int net_info(char *buf, uint32_t bufsz)         */
-#define SYS_NET_CTL        254  /* int net_ctl(int cmd)                            */
-#define SYS_WGET           255  /* int wget(const char *url, const char *outpath)
+#define SYS_IPC_SEND       1249  /* int ipc_send(int dst, const ipc_msg_t *)        */
+#define SYS_IPC_RECV       1250  /* int ipc_recv(int from, ipc_msg_t *)             */
+#define SYS_IPC_SENDREC    1251  /* int ipc_sendrec(int dst, ipc_msg_t *)           */
+#define SYS_IPC_NBRECV     1267  /* int ipc_nbrecv(int from, ipc_msg_t *) -> 0/-EAGAIN */
+#define SYS_NET_INFO       1253  /* int net_info(char *buf, uint32_t bufsz)         */
+#define SYS_NET_CTL        1254  /* int net_ctl(int cmd)                            */
+#define SYS_WGET           1255  /* int wget(const char *url, const char *outpath)
                                  * -> bytes saved, or negative on error           */
 
 /* Back to Linux i386 ABI numbers for the next set. */
@@ -212,30 +214,30 @@
 /* Display-driver hooks (see kernel/video.h).  video_caps returns VIDEO_CAP_*;
  * the hwcursor calls drive the active driver's hardware cursor sprite (no-op /
  * -1 on a driver without VIDEO_CAP_HW_CURSOR, e.g. the dumb LFB). */
-#define SYS_VIDEO_CAPS      274 /* unsigned video_caps(void)                       */
-#define SYS_HWCURSOR_DEFINE 275 /* int hwcursor_define(argb,(w<<16)|h,(hx<<16)|hy) */
-#define SYS_HWCURSOR_MOVE   276 /* void hwcursor_move(x, y)                        */
-#define SYS_HWCURSOR_SHOW   277 /* void hwcursor_show(on)                          */
-#define SYS_VIDEO_NAME      278 /* int video_name(char *buf, int cap) - active backend name */
-#define SYS_MAKX_SERVER     279 /* int makx_server(void) - display-server (gui.elf) pid, 0 if no GUI session */
+#define SYS_VIDEO_CAPS      1274 /* unsigned video_caps(void)                       */
+#define SYS_HWCURSOR_DEFINE 1275 /* int hwcursor_define(argb,(w<<16)|h,(hx<<16)|hy) */
+#define SYS_HWCURSOR_MOVE   1276 /* void hwcursor_move(x, y)                        */
+#define SYS_HWCURSOR_SHOW   1277 /* void hwcursor_show(on)                          */
+#define SYS_VIDEO_NAME      1278 /* int video_name(char *buf, int cap) - active backend name */
+#define SYS_MAKX_SERVER     1279 /* int makx_server(void) - display-server (gui.elf) pid, 0 if no GUI session */
 
 /* BSD sockets (subset) -- TCP/IPv4 over the in-kernel lwIP stack.  The kernel
  * owns the TCP/IP stack; userspace owns the protocols above it (HTTP, TLS) and
  * reaches the wire through these.  read()/write()/close() operate on the socket
- * fd directly (Linux-uniform), so only create + connect + DNS need new numbers.
- * DNS resolution lives in the kernel (lwIP) -- no userspace resolver yet -- so
+ * fd directly (Linux-uniform), so only create + connect + DNS need calls of
+ * their own.  socket and connect use the direct Linux i386 numbers.  DNS resolution lives in the kernel (lwIP) -- no userspace resolver yet -- so
  * resolve is a syscall, not a libc routine. */
-#define SYS_SOCKET          280 /* int socket(int domain, int type, int proto) -> fd */
-#define SYS_CONNECT         281 /* int connect(int fd, const struct sockaddr_in*, int len) */
-#define SYS_NET_RESOLVE     282 /* int net_resolve(const char *host, unsigned char ip[4]) */
+#define SYS_SOCKET          359 /* int socket(int domain, int type, int proto) -> fd */
+#define SYS_CONNECT         362 /* int connect(int fd, const struct sockaddr_in*, int len) */
+#define SYS_NET_RESOLVE     1282 /* int net_resolve(const char *host, unsigned char ip[4]) */
 
 /* System clipboard -- one kernel-held byte buffer shared by every task, so
  * Cut/Copy/Paste work across GUI apps (the desktop-UX slice).  Text today (apps
  * treat it as UTF-8/ASCII); the ABI is just bytes. */
-#define SYS_CLIP_SET        283 /* int clip_set(const void *buf, unsigned len) -> len stored */
-#define SYS_CLIP_GET        284 /* int clip_get(void *buf, unsigned cap) -> total len (may exceed cap) */
-#define SYS_SETTIME         285 /* int settime((year<<16)|(mon<<8)|day, (hour<<16)|(min<<8)|sec) -> write CMOS RTC, 0 ok */
-#define SYS_NET_CONFIG      286 /* int net_config(const net_cfg_t *) -> static IP/mask/gw/DNS or DHCP; 0 ok */
+#define SYS_CLIP_SET        1283 /* int clip_set(const void *buf, unsigned len) -> len stored */
+#define SYS_CLIP_GET        1284 /* int clip_get(void *buf, unsigned cap) -> total len (may exceed cap) */
+#define SYS_SETTIME         1285 /* int settime((year<<16)|(mon<<8)|day, (hour<<16)|(min<<8)|sec) -> write CMOS RTC, 0 ok */
+#define SYS_NET_CONFIG      1286 /* int net_config(const net_cfg_t *) -> static IP/mask/gw/DNS or DHCP; 0 ok */
 
 /* video_caps() bits (mirror VID_CAP_* in kernel/video.h). */
 #define VIDEO_CAP_ACCEL_COPY 0x1u
