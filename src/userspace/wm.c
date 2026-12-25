@@ -168,7 +168,9 @@ static void kbd_mode(int m){ if (m != s_kbd_mode){ sys_keyboard_raw(m); s_kbd_mo
 static void win_free(int i)
 {
     if (!W[i].in_use) return;
-    if (W[i].sid>=0) sys_surface_destroy(W[i].sid);
+    /* Unmap as well as destroy: destroy only drops the creator ref, so our own
+     * mapping would keep the surface (one of 10) alive for the whole session. */
+    if (W[i].sid>=0){ sys_surface_unmap(W[i].sid); sys_surface_destroy(W[i].sid); }
     if (W[i].out>=0) sys_close(W[i].out);
     z_remove(i);
     W[i].in_use=0; W[i].client=-1; W[i].out=-1; W[i].sid=-1; W[i].surf.px=0;
@@ -1476,6 +1478,14 @@ static int uitest(void)
     ui_begin(&u,10,46,1,1,0,-1); ui_textbox(&u,&s,0,40,40,12,box,16);
     ui_begin(&u,10,46,0,0,1,'Z'); ui_textbox(&u,&s,0,40,40,12,box,16);
     if (box[0]!='Z') ok=0;
+    /* Closing a window must release its surface: open/close more windows than
+     * the kernel has surfaces (SURFACE_MAX, 10). */
+    for (int n=0; n<24 && ok; n++){
+        int i=win_alloc(); if (i<0){ ok=0; break; }
+        W[i].sid=sys_surface_create(8,8);
+        if (W[i].sid<0 || !sys_surface_map(W[i].sid)) ok=0;
+        win_free(i);
+    }
     emit(ok? "GUI-UITEST: PASS\n" : "GUI-UITEST: FAIL\n");
     return ok?0:1;
 }
