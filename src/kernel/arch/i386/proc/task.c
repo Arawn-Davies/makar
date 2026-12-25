@@ -279,6 +279,9 @@ task_t *task_create(const char *name, void (*entry)(void))
     t->parent_pid  = current_task ? current_task->pid : 0;
     t->exit_status = 0;
     t->exit_signo  = 0;
+    t->pgid        = t->sid = t->pid;
+    t->umask       = 022;
+    memset(&t->cred, 0, sizeof(t->cred));      /* root */
     ipc_task_init(t);   /* reset IPC state (covers reused slots too) */
     t->kticks      = 0;
     t->unkillable  = 0;     /* default: ordinary task, no protection   */
@@ -407,8 +410,16 @@ task_t *task_fork(registers_t *parent_regs)
     t->user_brk    = current_task->user_brk;
     t->user_brk_base = current_task->user_brk_base;
     t->mmap_next   = current_task->mmap_next;
-    fpu_init_state(t->fpu_state);   /* child starts clean (fork+exec common path) */
-    t->tls_gs = 0x23u; t->tls_active = 0;
+    fpu_save(t->fpu_state);         /* the FPU still holds the caller's state */
+    t->tls_gs     = current_task->tls_gs;
+    t->tls_base   = current_task->tls_base;
+    t->tls_limit  = current_task->tls_limit;
+    t->tls_pages  = current_task->tls_pages;
+    t->tls_active = current_task->tls_active;
+    memcpy(&t->cred, &current_task->cred, sizeof(t->cred));
+    t->pgid       = current_task->pgid;
+    t->sid        = current_task->sid;
+    t->umask      = current_task->umask;
     t->pid         = next_pid++;
     t->parent_pid  = current_task->pid;       /* fork: parent is the caller */
     t->exit_status = 0;
@@ -429,6 +440,7 @@ task_t *task_fork(registers_t *parent_regs)
                              * but the only consumer is in-kernel shell */
 
     sig_task_init(t);
+    sig_task_fork(t, current_task);
 
     /* Inherit cwd + tty from parent.
      * VTTY_ROOT_SLOT children (ls, cat, command substitutions) must
@@ -636,14 +648,9 @@ static void schedule(void)
      * here is valid. */
     fpu_save(prev->fpu_state);
     fpu_restore(current_task->fpu_state);
-    task_switch(&prev->esp, current_task->esp);
-
-    /* We are now running as current_task.  Restore its TLS: reprogram the
-     * shared GDT TLS slot from this task's base/limit and reload %gs.  The
-     * ISR path no longer touches %gs, so this is what keeps each ring-3
-     * task's thread pointer (set_thread_area) correct across switches.
-     * (Only the re-entered path runs here; fresh tasks set %gs via ring3.S
-     * + their own set_thread_area call.) */
+    /* Point the shared GDT TLS slot and %gs at the incoming task's thread block.
+     * Before the switch, because a forked child never runs what follows it; the
+     * kernel itself does not use %gs. */
     if (current_task->tls_active)
         gdt_set_tls(current_task->tls_base, current_task->tls_limit,
                     current_task->tls_pages, 1);
@@ -651,6 +658,7 @@ static void schedule(void)
         uint16_t _sel = (uint16_t)current_task->tls_gs;
         __asm__ volatile("movw %0, %%gs" :: "r"(_sel));
     }
+    task_switch(&prev->esp, current_task->esp);
 
     /* Re-entered task: restore the IF state we had on entry to this
      * invocation of schedule().  task_switch's popfl already restored
@@ -702,8 +710,11 @@ void task_terminate(task_t *t, int status)
     int leave_zombie = 0;
     if (t->parent_pid > 0) {
         task_t *p = task_by_pid(t->parent_pid);
-        if (p && p->page_dir && p->page_dir != paging_kernel_pd())
-            leave_zombie = 1;
+        if (p && p->page_dir && p->page_dir != paging_kernel_pd()) {
+            /* A parent that ignores SIGCHLD doesn't want zombies either. */
+            leave_zombie = sig_get_handler(p, SIGCHLD) != SIG_IGN;
+            sig_send(p, SIGCHLD);
+        }
     }
     t->state = leave_zombie ? TASK_ZOMBIE : TASK_DEAD;
 }

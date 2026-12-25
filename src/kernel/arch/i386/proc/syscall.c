@@ -24,6 +24,7 @@
  */
 
 #include <kernel/syscall.h>
+#include <kernel/syscall_linux.h>
 #include <kernel/isr.h>
 #include <kernel/task.h>
 #include <kernel/descr_tbl.h>
@@ -322,7 +323,7 @@ static long syscall_fd_write(int fd, const char *buf, uint32_t len)
     if (!buf) return -1;
     task_t     *cur = task_current();
     fd_entry_t *e   = fd_get(cur ? cur->fd_table : NULL, fd);
-    if (!e) return -1;
+    if (!e) return -9;   /* -EBADF */
 
     if (e->kind == FD_KIND_VGA) {
         if (!ktest_muted)
@@ -378,6 +379,8 @@ static long syscall_fd_write(int fd, const char *buf, uint32_t len)
             if (space == 0) {
                 if (e->flags & FD_FLAG_NONBLOCK)
                     return written ? (long)written : -11;  /* EAGAIN */
+                if (sig_interrupted())
+                    return written ? (long)written : ERESTARTSYS_RET;
                 task_yield();
                 continue;
             }
@@ -434,12 +437,11 @@ static int copy_strings(char *const *uv, char **out, int max,
  * syscall_dispatch
  * ------------------------------------------------------------------------- */
 
-static void syscall_dispatch_inner(registers_t *regs)
+static void syscall_run(registers_t *regs)
 {
     int bad = uaccess_check_syscall(regs);
     if (bad) {
         regs->eax = (uint32_t)bad;
-        signal_check_user(regs);
         return;
     }
 
@@ -493,9 +495,12 @@ static void syscall_dispatch_inner(registers_t *regs)
                 if (!c) continue;
                 if (c->parent_pid != me->pid) continue;
                 if (c->state == TASK_DEAD)    continue;
+                /* > 0: that child; -1: any; 0 or < -1: a process group. */
+                if (want_pid > 0 && c->pid != want_pid) continue;
+                if (want_pid == 0 && c->pgid != me->pgid) continue;
+                if (want_pid < -1 && c->pgid != -want_pid) continue;
                 has_children = 1;
-                if (c->state == TASK_ZOMBIE &&
-                    (want_pid < 0 || c->pid == want_pid)) {
+                if (c->state == TASK_ZOMBIE) {
                     if (ustatus)
                         *ustatus = c->exit_signo ? c->exit_signo
                                                  : (c->exit_status & 0xFF) << 8;
@@ -586,6 +591,7 @@ static void syscall_dispatch_inner(registers_t *regs)
             if (reaped) break;
             if (!has_children) { regs->eax = (uint32_t)-10; break; }   /* -ECHILD */
             if (options & 1)   { regs->eax = 0; break; }               /* WNOHANG */
+            if (sig_interrupted()) { regs->eax = (uint32_t)ERESTARTSYS_RET; break; }
             task_yield();
         }
         break;
@@ -762,7 +768,7 @@ static void syscall_dispatch_inner(registers_t *regs)
 
         task_t     *cur = task_current();
         fd_entry_t *e   = fd_get(cur ? cur->fd_table : NULL, fd);
-        if (!e) { regs->eax = (uint32_t)-1; break; }
+        if (!e) { regs->eax = (uint32_t)-9; break; }   /* -EBADF */
 
         if (e->kind == FD_KIND_KEYBOARD) {
             /* Non-blocking path (O_NONBLOCK on stdin): poll once and
@@ -837,6 +843,10 @@ static void syscall_dispatch_inner(registers_t *regs)
                     regs->eax = (uint32_t)-11;  /* -EAGAIN */
                     break;
                 }
+                if (sig_interrupted()) {
+                    regs->eax = (uint32_t)ERESTARTSYS_RET;
+                    break;
+                }
                 task_yield();
             }
         } else if (e->kind == FD_KIND_SOCKET) {
@@ -844,6 +854,8 @@ static void syscall_dispatch_inner(registers_t *regs)
              * 0 on a clean remote close (read() EOF), -1 on error. */
             long r = ksock_recv(e->sock_id, buf, len);
             regs->eax = (uint32_t)r;
+        } else if (e->kind == FD_KIND_DIR) {
+            regs->eax = (uint32_t)-21;  /* -EISDIR */
         } else {
             regs->eax = (uint32_t)-1;   /* not a readable kind */
         }
@@ -1092,17 +1104,17 @@ static void syscall_dispatch_inner(registers_t *regs)
         break;
     }
 
+    case SYS_GETRANDOM:               /* never blocks, so flags don't matter */
+        random_bytes((void *)(uintptr_t)regs->ebx, regs->ecx);
+        regs->eax = regs->ecx;
+        break;
+
     /* ------------------------------------------------------------------
      * SYS_CLOCK_GETTIME(265): write current time into struct timespec.
      * EBX = clockid_t (CLOCK_REALTIME or CLOCK_MONOTONIC), ECX = ts*.
      * REALTIME mirrors SYS_GETTIMEOFDAY; MONOTONIC is timer ticks since
      * boot.  Returns 0 / -1.
      * ------------------------------------------------------------------ */
-    case SYS_GETRANDOM:               /* never blocks, so flags don't matter */
-        random_bytes((void *)(uintptr_t)regs->ebx, regs->ecx);
-        regs->eax = regs->ecx;
-        break;
-
     case SYS_CLOCK_GETTIME: {
         int clk = (int)regs->ebx;
         struct timespec *ts = (struct timespec *)(uintptr_t)regs->ecx;
@@ -1363,17 +1375,16 @@ static void syscall_dispatch_inner(registers_t *regs)
      * Allocated in the calling task's per-task fd table.
      * ------------------------------------------------------------------ */
     case SYS_OPEN: {
-        const char *path = (const char *)(uintptr_t)regs->ebx;
+        const char *upath = (const char *)(uintptr_t)regs->ebx;
         uint32_t    flags = regs->ecx;
 
-        if (!path) { regs->eax = (uint32_t)-1; break; }
-        /* Reject paths that wouldn't fit in fd_entry_t.path[] -- otherwise
-         * close-flush would write back to the wrong (truncated) path. */
-        {
-            uint32_t n = 0;
-            while (n < VFS_PATH_MAX && path[n]) n++;
-            if (n >= VFS_PATH_MAX) { regs->eax = (uint32_t)-1; break; }
-        }
+        if (!upath) { regs->eax = (uint32_t)-1; break; }
+        /* The entry keeps the absolute path: close writes back to it, and the
+         * task may have changed directory by then. */
+        char path[VFS_PATH_MAX];
+        if (strlen(upath) >= VFS_PATH_MAX) { regs->eax = (uint32_t)-36; break; } /* -ENAMETOOLONG */
+        if (!upath[0]) { regs->eax = (uint32_t)-2; break; }
+        vfs_abspath(upath, path);
 
         task_t *cur = task_current();
         if (!cur || !cur->fd_table) { regs->eax = (uint32_t)-1; break; }
@@ -1399,10 +1410,23 @@ static void syscall_dispatch_inner(registers_t *regs)
         int o_creat  = (flags & O_CREAT)  != 0;
         int o_trunc  = (flags & O_TRUNC)  != 0;
         int o_append = (flags & O_APPEND) != 0;
-        int exists   = vfs_file_exists(path);
+        vfs_stat_info_t dir_si;
+        int is_dir   = vfs_stat(path, &dir_si) == 0 && dir_si.kind == VFS_STAT_DIR;
+        int exists   = is_dir || vfs_file_exists(path);
 
         fd_entry_t *e = cur->fd_table->slots[fd];
         memset(e, 0, sizeof(*e));
+
+        if (is_dir) {
+            if (writable) { regs->eax = (uint32_t)-21; break; }      /* -EISDIR */
+            e->kind = FD_KIND_DIR;
+            memcpy(e->path, path, strlen(path) + 1u);
+            cur->fd_table->cloexec[fd] = (flags & O_CLOEXEC) ? 1 : 0;
+            regs->eax = (uint32_t)fd;
+            break;
+        }
+        if (exists && (flags & O_DIRECTORY)) { regs->eax = (uint32_t)-20; break; }
+        if (exists && o_creat && (flags & O_EXCL)) { regs->eax = (uint32_t)-17; break; }
 
         if (!exists) {
             if (!o_creat) { regs->eax = (uint32_t)-2; break; }   /* -ENOENT: musl's
@@ -1501,7 +1525,7 @@ static void syscall_dispatch_inner(registers_t *regs)
         int     fd  = (int)regs->ebx;
         task_t *cur = task_current();
         regs->eax = (fd_close(cur ? cur->fd_table : NULL, fd) == 0)
-                        ? 0 : (uint32_t)-1;
+                        ? 0 : (uint32_t)-9;   /* -EBADF */
         break;
     }
 
@@ -1756,9 +1780,6 @@ static void syscall_dispatch_inner(registers_t *regs)
         regs->eax = (uint32_t)(t ? t->pid : 1);
         break;
     }
-    case SYS_RT_SIGPROCMASK:          /* no real signal mask plumbing yet */
-        regs->eax = 0;
-        break;
     case SYS_IOCTL:                   /* isatty() probes this; report not-a-tty */
         regs->eax = (uint32_t)(-25);  /* -ENOTTY */
         break;
@@ -2484,15 +2505,26 @@ static void syscall_dispatch_inner(registers_t *regs)
              * a makx client without being the server's child). */
             task_t *t = task_by_pid(pid);
             regs->eax = (t && t->state != TASK_DEAD && t->state != TASK_ZOMBIE)
-                        ? 0u : (uint32_t)-1;
+                        ? 0u : (uint32_t)-3;    /* -ESRCH */
             break;
         }
         if (signo < 1 || signo > SIG_MAX) {
             regs->eax = (uint32_t)-1;
             break;
         }
+        if (pid <= 0) {      /* 0: the caller's process group; -n: group n */
+            int pg = pid ? -pid : task_current()->pgid, hit = 0;
+            for (int i = 0; pid != -1 && i < task_count(); i++) {
+                task_t *t = task_get(i);
+                if (!t || t->pgid != pg || t->state == TASK_DEAD) continue;
+                sig_send(t, signo);
+                hit = 1;
+            }
+            regs->eax = hit ? 0u : (uint32_t)-3;
+            break;
+        }
         regs->eax = (sig_send_pid(pid, signo) == 0)
-                    ? 0u : (uint32_t)-1;
+                    ? 0u : (uint32_t)-3;
         break;
     }
 
@@ -2543,7 +2575,10 @@ static void syscall_dispatch_inner(registers_t *regs)
         fd_entry_t *e = (t && t->fd_table) ? fd_get(t->fd_table, fd) : NULL;
         if (!e) { regs->eax = (uint32_t)-9; break; }   /* -EBADF */
         if (cmd == F_GETFL) {
-            regs->eax = e->flags;
+            regs->eax = e->flags | (e->append ? O_APPEND : 0u) |
+                        (e->kind == FD_KIND_FILE ? (e->writable ? O_RDWR : O_RDONLY)
+                       : e->kind == FD_KIND_PIPE ? (e->pipe_is_writer ? O_WRONLY : O_RDONLY)
+                       : e->kind == FD_KIND_DIR  ? O_RDONLY : O_RDWR);
         } else if (cmd == F_SETFL) {
             /* Only the documented bits are honoured; everything else
              * silently dropped (Linux does similar masking). */
@@ -2605,7 +2640,7 @@ static void syscall_dispatch_inner(registers_t *regs)
             task_yield();
             break;
         }
-        sig_restore_frame(regs, &sf);
+        sig_return(regs, &sf);
         break;
     }
 
@@ -2894,10 +2929,27 @@ static void syscall_dispatch_inner(registers_t *regs)
         break;
 
     default:
-        /* Unknown syscall - return -ENOSYS. */
-        regs->eax = (uint32_t)-38;   /* -ENOSYS */
+        regs->eax = (uint32_t)syscall_linux(regs);
         break;
     }
+}
+
+long syscall_again(const registers_t *regs, uint32_t nr, uint32_t a, uint32_t b, uint32_t c)
+{
+    registers_t r = *regs;
+    r.eax = nr;
+    r.ebx = a;
+    r.ecx = b;
+    r.edx = c;
+    syscall_run(&r);
+    return (long)(int32_t)r.eax;
+}
+
+static void syscall_dispatch_inner(registers_t *regs)
+{
+    uint32_t nr = regs->eax;
+    syscall_run(regs);
+    sig_syscall_exit(regs, nr);
 
     /* Slice 8 phase 4: deliver any user-handler signal that's pending
      * (and unmasked) before iret returns to ring 3.  No-op when the

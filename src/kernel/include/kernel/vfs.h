@@ -148,6 +148,9 @@ void vfs_prepare_shutdown(void);
  *
  * All functions return 0 on success, negative on error.
  */
+/* Turn `path` into an absolute, normalised one using the task's directory. */
+void vfs_abspath(const char *path, char out[VFS_PATH_MAX]);
+
 int vfs_ls(const char *path);
 int vfs_cd(const char *path);
 int vfs_cat(const char *path);

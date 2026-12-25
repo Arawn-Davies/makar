@@ -654,6 +654,8 @@ void vfs_init(void)
 
 const char *vfs_getcwd(void) { return cwd_buf(); }
 
+void vfs_abspath(const char *path, char out[VFS_PATH_MAX]) { path_resolve(path, out); }
+
 void vfs_set_boot_drive(uint32_t biosdev) { s_boot_biosdev = biosdev; }
 
 /* -------------------------------------------------------------------------
@@ -1432,6 +1434,12 @@ int vfs_file_exists(const char *path)
 /* -------------------------------------------------------------------------
  * vfs_stat: per-backend size + kind probe (no eager-load).
  * ---------------------------------------------------------------------- */
+/* FAT32 and ISO9660 can only tell a directory by listing it. */
+static void stat_dir_cb(const char *name, int is_dir, void *ctx)
+{
+    (void)name; (void)is_dir; (void)ctx;
+}
+
 int vfs_stat(const char *path, vfs_stat_info_t *out)
 {
     if (!out) return -1;
@@ -1468,14 +1476,16 @@ int vfs_stat(const char *path, vfs_stat_info_t *out)
         if (fat32_read_file(drv, NULL, 0xFFFFFFFFu, &sz) == 0) {
             out->size = sz; out->kind = VFS_STAT_FILE; return 0;
         }
-        return -1;
+        if (backend_complete(m, drv, "", stat_dir_cb, NULL) != 0) return -1;
+        out->kind = VFS_STAT_DIR; return 0;
     }
     case VFS_BACKEND_ISO9660: {
         uint32_t sz = 0;
         if (iso9660_read_file(m->drive, drv, NULL, 0xFFFFFFFFu, &sz) == 0) {
             out->size = sz; out->kind = VFS_STAT_FILE; return 0;
         }
-        return -1;
+        if (backend_complete(m, drv, "", stat_dir_cb, NULL) != 0) return -1;
+        out->kind = VFS_STAT_DIR; return 0;
     }
     case VFS_BACKEND_PROCFS: {
         if (!procfs_file_exists(drv)) return -1;

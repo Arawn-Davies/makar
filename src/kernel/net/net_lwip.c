@@ -4,6 +4,8 @@
 #include <kernel/socket.h>
 #include <kernel/task.h>
 #include <kernel/timer.h>
+#include <kernel/fd.h>
+#include <kernel/signal.h>
 #include <kernel/heap.h>
 #include <lwip/dhcp.h>
 #include <lwip/init.h>
@@ -547,6 +549,34 @@ static ksock_t *ksock_get(int id)
     return &s_socks[id];
 }
 
+/* Move packets along, then let others run, with the lock released: a socket that
+ * waits for its peer must not hold up everyone else's.  The caller's fd keeps
+ * the socket itself from going away. */
+static void ksock_wait(void)
+{
+    net_lwip_poll_ready();
+    net_unlock();
+    task_yield();
+    net_lock();
+}
+
+int ksock_poll(int id)
+{
+    int ev = 0;
+    net_lock();
+    ksock_t *ks = ksock_get(id);
+    if (ks) {
+        net_lwip_poll_ready();
+        if (ks->rxrd < ks->rxlen || ks->closed_remote) ev |= FD_POLLIN;
+        if (ks->connected && ks->pcb && tcp_sndbuf(ks->pcb) > 0) ev |= FD_POLLOUT;
+        if (ks->err || ks->aborted) ev |= FD_POLLIN | FD_POLLERR | FD_POLLHUP;
+    } else {
+        ev = FD_POLLERR;
+    }
+    net_unlock();
+    return ev;
+}
+
 int ksock_open(void)
 {
     net_lock();
@@ -601,8 +631,7 @@ int ksock_connect(int id, const uint8_t ip[4], uint16_t port)
     uint32_t t0 = timer_get_ticks();
     while (!ks->connected && !ks->err &&
            timer_get_ticks() - t0 < KSOCK_CONNECT_TMO) {
-        net_lwip_poll_ready();      /* we hold the lock; pump lwIP ourselves */
-        task_yield();
+        ksock_wait();
     }
     int ok = ks->connected && !ks->err;
     if (ok)           Serial_WriteString("[ksock] connect: established\n");
@@ -642,8 +671,8 @@ long ksock_send(int id, const void *buf, uint32_t len)
             t0 = timer_get_ticks();
         } else {
             if (timer_get_ticks() - t0 > KSOCK_SEND_TMO) break;
-            net_lwip_poll_ready();
-            task_yield();
+            if (sig_interrupted()) { net_unlock(); return sent ? (long)sent : ERESTARTSYS_RET; }
+            ksock_wait();
         }
     }
     net_unlock();
@@ -664,8 +693,8 @@ long ksock_recv(int id, void *buf, uint32_t len)
         if (ks->rxlen == 0 && ks->closed_remote) { net_unlock(); return 0; }  /* EOF */
         if (ks->err || ks->aborted) { net_unlock(); return -1; }
         if (timer_get_ticks() - t0 > KSOCK_IDLE_TMO) { net_unlock(); return -1; }
-        net_lwip_poll_ready();
-        task_yield();
+        if (sig_interrupted()) { net_unlock(); return ERESTARTSYS_RET; }
+        ksock_wait();
     }
     uint32_t avail = ks->rxlen - ks->rxrd;
     uint32_t n = (len < avail) ? len : avail;

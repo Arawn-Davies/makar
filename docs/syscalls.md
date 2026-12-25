@@ -54,14 +54,14 @@ without a detailed errno. Check the wrapper before assuming Linux parity.
 | 2 | `SYS_FORK` | none | COW fork; parent gets child pid, child gets 0 |
 | 3 | `SYS_READ` | `fd, buf, len` | fd-backed read |
 | 4 | `SYS_WRITE` | `fd, buf, len` | fd-backed write |
-| 5 | `SYS_OPEN` | `path, flags, mode` | mode ignored; read-only disk files are lazy (page-cached); missing file w/o `O_CREAT` → `-ENOENT` (musl `ld.so` walks its search path on this) |
+| 5 | `SYS_OPEN` | `path, flags, mode` | mode ignored; read-only disk files are lazy (page-cached); directories open read-only, for `getdents64`; missing file w/o `O_CREAT` → `-ENOENT` (musl `ld.so` walks its search path on this) |
 | 6 | `SYS_CLOSE` | `fd` | closes and flushes |
 | 10 | `SYS_UNLINK` | `path` | delete file |
 | 11 | `SYS_EXECVE` | `path, argv, envp` | argv and envp share 32 KiB; `-E2BIG` beyond |
 | 12 | `SYS_CHDIR` | `path` | per-task cwd |
 | 19 | `SYS_LSEEK` | `fd, offset, whence` | `SEEK_SET/CUR/END` |
 | 20 | `SYS_GETPID` | none | current task pid |
-| 37 | `SYS_KILL` | `pid, signo` | signal delivery (`signo==0` = POSIX existence test: 0 if alive, −1 if not) |
+| 37 | `SYS_KILL` | `pid, signo` | signal delivery (`signo==0` = POSIX existence test: 0 if alive, `-ESRCH` if not); `pid` 0 or `-n` signals a process group |
 | 38 | `SYS_RENAME` | `old, new` | VFS rename |
 | 39 | `SYS_MKDIR` | `path, mode` | mode ignored |
 | 40 | `SYS_RMDIR` | `path` | remove empty directory |
@@ -70,20 +70,19 @@ without a detailed errno. Check the wrapper before assuming Linux parity.
 | 45 | `SYS_BRK` | `addr` | query/grow heap break (demand-paged) |
 | 48 | `SYS_SIGNAL` | `signo, handler` | simple signal handler install |
 | 54 | `SYS_IOCTL` | `fd, request, ...` | compatibility stub, returns `-ENOTTY` |
-| 55 | `SYS_FCNTL` | `fd, cmd, arg` | `F_GETFL`, `F_SETFL` |
+| 55 | `SYS_FCNTL` | `fd, cmd, arg` | `F_GETFL`, `F_SETFL`, `F_DUPFD`, `F_DUPFD_CLOEXEC`, `F_GETFD`, `F_SETFD` |
 | 63 | `SYS_DUP2` | `oldfd, newfd` | duplicate onto requested fd |
 | 64 | `SYS_GETPPID` | none | parent pid |
 | 78 | `SYS_GETTIMEOFDAY` | `timeval *, tz` | tz ignored |
 | 91 | `SYS_MUNMAP` | `addr, len` | unmap a range and release each frame (refcount-decrement; shared cache frames survive while others map them) |
 | 106 | `SYS_STAT` | `path, stat *` | limited Linux-shaped stat |
 | 108 | `SYS_FSTAT` | `fd, stat *` | limited Linux-shaped stat |
-| 114 | `SYS_WAIT4` | `pid, status *, options, rusage` | supports `WNOHANG`; rusage ignored |
+| 114 | `SYS_WAIT4` | `pid, status *, options, rusage` | Linux wait status; `WNOHANG` and process groups supported; rusage ignored |
 | 119 | `SYS_SIGRETURN` | internal | signal trampoline return |
 | 1141 | `SYS_READDIR` | `path, index, dirent *` | indexed Makar syscall, libc wraps it |
 | 146 | `SYS_WRITEV` | `fd, iovec *, iovcnt` | gather-write; shares the `SYS_WRITE` dispatch. musl's buffered stdio writes through this |
 | 158 | `SYS_YIELD` | none | scheduler yield |
 | 125 | `SYS_MPROTECT` | `addr, len, prot` | rewrites PTE R/W/USER over the range (`ld.so` RELRO); a frame others also hold becomes copy-on-write rather than writable; no NX on i386 |
-| 175 | `SYS_RT_SIGPROCMASK` | Linux args | startup compatibility stub |
 | 192 | `SYS_MMAP2` | `addr, len, prot, flags, fd, pgoff` | anon non-fixed = demand-paged reserve; a **read-only** file map shares page-cache frames (`pagecache_acquire` — one libc.so in RAM for all mappers); writable/tmpfs/anon-fixed take a private frame (bss tail zeroed) — backs musl `ld.so`'s library maps |
 | 240 | `SYS_FUTEX` | Linux args | single-threaded compatibility stub |
 | 243 | `SYS_SET_THREAD_AREA` | `user_desc *` | one-slot i386 TLS |
@@ -98,6 +97,25 @@ without a detailed errno. Check the wrapper before assuming Linux parity.
 | 1278 | `SYS_VIDEO_NAME` | `buf, cap` | copy the active video backend's name into `buf` |
 | 1279 | `SYS_MAKX_SERVER` | none | display-server (`gui.elf`) pid, 0 if no GUI session — the `$DISPLAY` discovery handle for makx clients |
 
+### Calls for hosted programs
+
+`proc/syscall_linux.c` implements the calls musl and the programs built on it
+make beyond the table above. They follow Linux, including the errno values.
+
+| Area | Calls | Limits |
+|---|---|---|
+| Signals | `rt_sigaction`, `rt_sigprocmask`, `rt_sigpending`, `rt_sigsuspend`, `pause`, `alarm`, `setitimer`, `tkill`, `tgkill` | signals 1–31; `ITIMER_REAL` only; no alternate stack; `execve` also resets ignored signals |
+| Waiting | `poll`, `ppoll`, `_newselect`, `pselect6` | 4 ms resolution |
+| Processes | `clone`, `vfork`, `setsid`, `getsid`, `setpgid`, `getpgid`, `getpgrp`, `gettid`, `uname`, `umask`, `ugetrlimit`, `prlimit64` | `clone` takes fork, vfork and `posix_spawn` flags, no threads; limits are read-only |
+| Ids | the `get`/`set` `uid`, `gid`, `reuid`, `regid`, `resuid`, `resgid`, `groups` families | no supplementary groups; files have no owner to check against |
+| Files by path | `stat64`, `lstat64`, `access`, `readlink`, `openat`, `mkdirat`, `unlinkat`, `renameat`, `renameat2`, `fstatat64`, `readlinkat`, `faccessat`, `chmod`, `fchmodat`, `chown32`, `lchown32` | `*at` needs `AT_FDCWD` or an absolute path; `chmod` and `chown` succeed without effect; no symlinks |
+| Files by descriptor | `fstat64`, `getdents64`, `_llseek`, `readv`, `pread64`, `pwrite64`, `ftruncate`, `ftruncate64`, `fsync`, `fdatasync`, `fchdir`, `fcntl64`, `dup3`, `pipe2`, `fchmod`, `fchown32` | 8 MiB per written file |
+| Time | `nanosleep`, `clock_nanosleep`, `clock_gettime64`, `clock_getres`, `time` | 4 ms resolution |
+| Memory | `madvise` | ignored |
+
+A blocking call that a signal handler interrupts returns `-EINTR`, or restarts
+if the handler has `SA_RESTART`.
+
 ## Makar Extension Ranges
 
 Makar's own calls are numbered from 1000. Everything below belongs to Linux
@@ -107,7 +125,8 @@ call Makar lacks returns `-ENOSYS`.
 
 Pointer arguments are checked before a handler runs (`proc/uaccess.c`): a
 string or buffer the caller could not itself access returns `-EFAULT`. A new
-call that takes a pointer needs an entry in the `s_uargs` table there.
+call that takes a pointer needs an entry in the `s_uargs` table there, or, in
+`proc/syscall_linux.c`, a check at the top of its handler.
 
 Makar extensions provide functionality that would normally be handled by
 termios, ioctl, framebuffer drivers, devfs, procfs, or shell helpers on a

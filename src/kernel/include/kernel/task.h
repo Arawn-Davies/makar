@@ -44,6 +44,9 @@ typedef enum {
     TASK_BLOCKED = 4,
 } task_state_t;
 
+/* Real, effective and saved ids, as in setresuid(2).  0 is root. */
+typedef struct { uint32_t uid, euid, suid, gid, egid, sgid; } task_cred_t;
+
 typedef struct task {
     /* --- scheduler core --- */
     uint32_t      esp;       /* saved stack pointer (only valid when not running) */
@@ -97,6 +100,15 @@ typedef struct task {
      * sig_mask:    bitmask of currently blocked signals (SIGKILL/SIGSTOP cannot be blocked). */
     uint32_t      sig_pending;
     uint32_t      sig_mask;
+    uint32_t      sig_saved_mask;  /* mask to restore after rt_sigsuspend     */
+    uint8_t       sig_suspended;   /* sig_saved_mask is valid                 */
+    uint32_t      alarm_at;        /* tick at which to raise SIGALRM, 0 = off */
+    uint32_t      alarm_interval;  /* setitimer reload, in ticks              */
+
+    /* --- credentials and job control (inherited by fork, kept by exec) --- */
+    task_cred_t   cred;
+    int           pgid, sid;
+    uint32_t      umask;
 
     /* --- file descriptors ---
      * Per-task table; fds 0/1/2 pre-bound to stdin/stdout/stderr at

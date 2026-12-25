@@ -42,8 +42,11 @@ struct timespec { int tv_sec; int tv_nsec; };
 #define O_RDWR    2
 #define O_ACCMODE 3       /* mask: (flags & O_ACCMODE) is the access mode */
 #define O_CREAT   0100    /* create file if it doesn't exist              */
+#define O_EXCL    0200    /* with O_CREAT: fail if it exists              */
 #define O_TRUNC   01000   /* truncate to zero length on open              */
 #define O_APPEND  02000   /* writes always land at end                    */
+#define O_NONBLOCK 04000  /* return -EAGAIN instead of waiting            */
+#define O_DIRECTORY 0200000 /* fail unless it is a directory               */
 #define O_CLOEXEC 02000000 /* close on execve                             */
 
 /* one screen cell passed to SYS_PUTCH_AT; clr is a VGA attribute byte. */
@@ -86,6 +89,7 @@ struct stat {
 #define S_IFBLK  0060000
 #define S_IFIFO  0010000
 #define S_IFLNK  0120000
+#define S_IFSOCK 0140000
 
 /* index-addressed dirent for SYS_READDIR.  Stable shape for both sides; the
  * name buffer is sized for the longest VFS path component. */

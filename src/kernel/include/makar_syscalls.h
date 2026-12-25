@@ -221,11 +221,99 @@
 #define SYS_VIDEO_NAME      1278 /* int video_name(char *buf, int cap) - active backend name */
 #define SYS_MAKX_SERVER     1279 /* int makx_server(void) - display-server (gui.elf) pid, 0 if no GUI session */
 
+/* Linux i386 calls that hosted libcs use (proc/syscall_linux.c). */
+#define SYS_TIME              13  /* time_t time(time_t *) */
+#define SYS_CHMOD             15  /* accepted; modes are not stored */
+#define SYS_SETUID            23  /* 16-bit id calls: same as the 32-bit ones */
+#define SYS_GETUID            24
+#define SYS_ALARM             27  /* unsigned alarm(unsigned sec) */
+#define SYS_PAUSE             29  /* int pause(void) */
+#define SYS_ACCESS            33  /* int access(path, mode) */
+#define SYS_SYNC              36
+#define SYS_SETGID            46
+#define SYS_GETGID            47
+#define SYS_GETEUID           49
+#define SYS_GETEGID           50
+#define SYS_SETPGID           57  /* int setpgid(pid, pgid) */
+#define SYS_UMASK             60
+#define SYS_GETPGRP           65
+#define SYS_SETSID            66
+#define SYS_READLINK          85  /* no symlinks: -EINVAL or -ENOENT */
+#define SYS_FTRUNCATE         93
+#define SYS_FCHMOD            94
+#define SYS_SETITIMER        104  /* ITIMER_REAL only */
+#define SYS_FSYNC            118
+#define SYS_CLONE            120  /* fork, vfork and posix_spawn flags; no threads */
+#define SYS_UNAME            122
+#define SYS_GETPGID          132
+#define SYS_FCHDIR           133
+#define SYS_LLSEEK           140
+#define SYS_NEWSELECT        142
+#define SYS_READV            145
+#define SYS_GETSID           147
+#define SYS_FDATASYNC        148
+#define SYS_NANOSLEEP        162
+#define SYS_POLL             168
+#define SYS_RT_SIGRETURN     173
+#define SYS_RT_SIGACTION     174
+#define SYS_RT_SIGPENDING    176
+#define SYS_RT_SIGSUSPEND    179
+#define SYS_PREAD64          180
+#define SYS_PWRITE64         181
+#define SYS_LINUX_GETCWD     183  /* returns the length including the NUL, unlike SYS_GETCWD */
+#define SYS_VFORK            190  /* same as fork */
+#define SYS_UGETRLIMIT       191
+#define SYS_FTRUNCATE64      194
+#define SYS_STAT64           195
+#define SYS_LSTAT64          196
+#define SYS_FSTAT64          197
+#define SYS_LCHOWN32         198  /* chown is accepted; owners are not stored */
+#define SYS_GETUID32         199
+#define SYS_GETGID32         200
+#define SYS_GETEUID32        201
+#define SYS_GETEGID32        202
+#define SYS_SETREUID32       203
+#define SYS_SETREGID32       204
+#define SYS_GETGROUPS32      205
+#define SYS_SETGROUPS32      206
+#define SYS_FCHOWN32         207
+#define SYS_SETRESUID32      208
+#define SYS_GETRESUID32      209
+#define SYS_SETRESGID32      210
+#define SYS_GETRESGID32      211
+#define SYS_CHOWN32          212
+#define SYS_SETUID32         213
+#define SYS_SETGID32         214
+#define SYS_MADVISE          219
+#define SYS_GETDENTS64       220
+#define SYS_FCNTL64          221
+#define SYS_GETTID           224
+#define SYS_TKILL            238
+#define SYS_CLOCK_GETRES     266
+#define SYS_CLOCK_NANOSLEEP  267
+#define SYS_TGKILL           270
+#define SYS_OPENAT           295  /* the *at calls take AT_FDCWD or an absolute path */
+#define SYS_MKDIRAT          296
+#define SYS_FSTATAT64        300
+#define SYS_UNLINKAT         301
+#define SYS_RENAMEAT         302
+#define SYS_READLINKAT       305
+#define SYS_FCHMODAT         306
+#define SYS_FACCESSAT        307
+#define SYS_PSELECT6         308
+#define SYS_PPOLL            309
+#define SYS_DUP3             330
+#define SYS_PIPE2            331
+#define SYS_PRLIMIT64        340
+#define SYS_RENAMEAT2        353
+#define SYS_CLOCK_GETTIME64  403
+
 /* BSD sockets (subset) -- TCP/IPv4 over the in-kernel lwIP stack.  The kernel
  * owns the TCP/IP stack; userspace owns the protocols above it (HTTP, TLS) and
  * reaches the wire through these.  read()/write()/close() operate on the socket
  * fd directly (Linux-uniform), so only create + connect + DNS need calls of
- * their own.  socket and connect use the direct Linux i386 numbers.  DNS resolution lives in the kernel (lwIP) -- no userspace resolver yet -- so
+ * their own.  socket and connect use the direct Linux i386 numbers.  DNS
+ * resolution lives in the kernel (lwIP) -- no userspace resolver yet -- so
  * resolve is a syscall, not a libc routine. */
 #define SYS_SOCKET          359 /* int socket(int domain, int type, int proto) -> fd */
 #define SYS_GETRANDOM       355 /* ssize_t getrandom(void *buf, size_t len, unsigned flags) */

@@ -33,6 +33,9 @@ long ksock_send(int id, const void *buf, uint32_t len);
  * Returns bytes read (> 0), 0 on a clean remote close (EOF), or -1 on error. */
 long ksock_recv(int id, void *buf, uint32_t len);
 
+/* Readiness, as poll(2) event bits (FD_POLL* in kernel/fd.h). */
+int  ksock_poll(int id);
+
 /* Close + free socket `id`.  Idempotent; safe on an already-freed slot. */
 int  ksock_close(int id);
 

@@ -1575,6 +1575,13 @@ unsigned char keyboard_poll(void)
     return buf_pop();
 }
 
+int keyboard_has_input(void)
+{
+    vtty_drain_pending();
+    int s = slot_for_current();
+    return s >= 0 ? !slot_empty_v(&kb_slots[s]) : buf_count_v() != 0;
+}
+
 /*
  * keyboard_send_to - inject one byte directly into t's input ring.
  *

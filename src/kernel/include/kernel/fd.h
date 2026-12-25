@@ -41,6 +41,7 @@ typedef enum {
     FD_KIND_PIPE       = 7,   /* SYS_PIPE end -- shared ring (refcounted)  */
     FD_KIND_SOCKET     = 8,   /* TCP socket (kernel/socket.h); read/write/  */
                               /* close route to ksock_recv/_send/_close     */
+    FD_KIND_DIR        = 9,   /* directory: path + pos (next entry)        */
 } fd_kind_t;
 
 /* Pipe ring shared by a reader fd + writer fd.  Allocated by SYS_PIPE;
@@ -138,6 +139,21 @@ int fd_close(fd_table_t *tbl, int fd);
  * newfd after closing it (dup2).  Return the fd, or -1. */
 int fd_dup(fd_table_t *tbl, int oldfd, int minfd);
 int fd_dup2(fd_table_t *tbl, int oldfd, int newfd);
+
+/* What the fd is ready for, as poll(2) event bits. */
+#define FD_POLLIN    0x001
+#define FD_POLLOUT   0x004
+#define FD_POLLERR   0x008
+#define FD_POLLHUP   0x010
+#define FD_POLLNVAL  0x020
+int fd_poll(const fd_entry_t *e);
+
+/* Resize a writable, buffered file; growth reads as zeros.  0, or -1 if it is
+ * too large. */
+int fd_truncate(fd_entry_t *e, uint32_t size);
+
+/* Write a dirty file back now.  0, or -1 for a bad fd or a failed write. */
+int fd_sync(fd_entry_t *e);
 
 /* execve: close every descriptor marked FD_CLOEXEC. */
 void fd_close_on_exec(fd_table_t *tbl);

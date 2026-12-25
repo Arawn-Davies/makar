@@ -2294,13 +2294,13 @@ static void test_syscall(void)
     syscall_dispatch(&regs);
     KTEST_ASSERT(regs.eax == sizeof(msg) - 1);
 
-    /* SYS_WRITE to an invalid fd must return -1. */
+    /* SYS_WRITE to an invalid fd must return -EBADF. */
     regs.eax = SYS_WRITE;
     regs.ebx = 99;   /* no such fd */
     regs.ecx = (uint32_t)(uintptr_t)msg;
     regs.edx = 1;
     syscall_dispatch(&regs);
-    KTEST_ASSERT(regs.eax == (uint32_t)-1);
+    KTEST_ASSERT(regs.eax == (uint32_t)-9);
 
     /* Unknown syscall must return -ENOSYS (not crash). */
     regs.eax = 9999;

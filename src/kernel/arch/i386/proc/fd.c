@@ -12,8 +12,10 @@
 
 #include <kernel/fd.h>
 #include <kernel/heap.h>
+#include <kernel/keyboard.h>
 #include <kernel/serial.h>
 #include <kernel/socket.h>
+#include <kernel/syscall.h>
 #include <kernel/task.h>
 #include <kernel/vfs.h>
 #include <string.h>
@@ -136,6 +138,7 @@ fd_table_t *fd_table_clone(const fd_table_t *src)
             continue;
         t->cloexec[i] = src->cloexec[i];
         if (e->kind == FD_KIND_FILE || e->kind == FD_KIND_BLOCKDEV ||
+            e->kind == FD_KIND_DIR ||
             e->kind == FD_KIND_SOCKET) {
             entry_get(e);
             t->slots[i] = e;
@@ -233,6 +236,61 @@ void fd_close_on_exec(fd_table_t *tbl)
     for (int i = 0; tbl && i < TASK_MAX_FDS; i++)
         if (tbl->cloexec[i])
             (void)fd_close(tbl, i);
+}
+
+int fd_poll(const fd_entry_t *e)
+{
+    switch (e->kind) {
+    case FD_KIND_KEYBOARD:
+        return keyboard_has_input() ? FD_POLLIN : 0;
+    case FD_KIND_PIPE: {
+        const pipe_ring_t *r = e->pipe;
+        if (!r)
+            return FD_POLLERR;
+        uint32_t used = r->head - r->tail;
+        if (e->pipe_is_writer)
+            return (r->refcount_r == 0 ? FD_POLLERR : 0) |
+                   (used < PIPE_RING_CAP ? FD_POLLOUT : 0);
+        return (used ? FD_POLLIN : 0) | (r->refcount_w == 0 ? FD_POLLHUP : 0);
+    }
+    case FD_KIND_SOCKET:
+        return ksock_poll(e->sock_id);
+    case FD_KIND_VGA:
+    case FD_KIND_VGA_SERIAL:
+    case FD_KIND_SERIAL:
+        return FD_POLLOUT;
+    default:                        /* files and devices never block */
+        return FD_POLLIN | FD_POLLOUT;
+    }
+}
+
+int fd_truncate(fd_entry_t *e, uint32_t size)
+{
+    if (size > SYSCALL_FILE_MAX)
+        return -1;
+    while (e->flushing)
+        task_yield();
+    preempt_disable();
+    if (size > e->capacity) {
+        uint8_t *p = (uint8_t *)krealloc(e->data, size);
+        if (!p) {
+            preempt_enable();
+            return -1;
+        }
+        e->data = p;
+        e->capacity = size;
+    }
+    if (size > e->size)
+        memset(e->data + e->size, 0, size - e->size);
+    e->size  = size;
+    e->dirty = 1;
+    preempt_enable();
+    return 0;
+}
+
+int fd_sync(fd_entry_t *e)
+{
+    return e ? fd_flush_one(e) : -1;
 }
 
 void fd_table_hangup(fd_table_t *tbl)

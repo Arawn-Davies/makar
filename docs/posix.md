@@ -36,14 +36,12 @@ Makar currently supports:
 
 It does not currently support:
 
-- users, groups, permissions, or credentials
-- process groups, sessions, or job-control terminal ownership
+- file ownership or permissions (tasks have user and group ids)
+- job-control terminal ownership (process groups and sessions exist)
 - pthreads or clone-style user threads
-- networking or sockets
+- listening sockets
 - a supported in-place JIT (`tcc -run`-style) execution model — TCC compiles to
   files and `exec`s them instead
-- complete Linux signal-mask semantics
-- `select`, `poll`, or another fd readiness API
 - a termios-compatible terminal interface
 
 ## Process Model
@@ -57,8 +55,10 @@ It does not currently support:
 | `exit_group` | Stub | Same as `exit`; Makar has one userspace thread per process. |
 | `getpid`, `getppid` | Present | Expose `task_t.pid` and `task_t.parent_pid`. |
 | `set_tid_address` | Stub | Returns the task pid for hosted libc startup. |
-| `vfork`, `posix_spawn` | Absent | Native COW fork exists, so these are not currently needed. |
-| `clone`, pthreads | Absent | No userspace thread groups. |
+| `vfork`, `posix_spawn` | Present | Both are a plain copy-on-write fork underneath. |
+| `clone`, pthreads | Absent | `clone` takes only the flags of the two above; no threads. |
+| `setsid`, `setpgid` | Present | Inherited by `fork`. |
+| `setuid` family | Present | A task that gives up root can't get it back. |
 
 PIDs are monotonic for the boot session. The idle task is pid 1. Task slots are
 reused internally after a task becomes `TASK_DEAD`, but pid values keep
@@ -77,7 +77,8 @@ advancing.
 | `dup` | Present | Allocates the lowest free fd; shares the open file, offset included. |
 | `dup2` | Present | Shares the open file with a requested fd, closing it first. |
 | `pipe` | Present | 4 KiB ring with reader/writer refcounts. |
-| `fcntl` | Partial | `F_GETFL` and `F_SETFL`; only documented bits are meaningful. |
+| `fcntl` | Partial | Flags, `F_DUPFD` and close-on-exec; no locks. `F_SETFL` changes `O_NONBLOCK` only. |
+| `poll`, `select` | Present | Also `ppoll` and `pselect`. |
 | `stat`, `fstat` | Partial | Linux-shaped `struct stat`, limited fields, no permission enforcement. |
 | `readdir` | Present | Makar-indexed syscall backing libc `DIR *` wrappers. |
 
@@ -115,13 +116,15 @@ process lifetime.
 | user handlers | Present | Delivered through a userspace sigframe and `sigreturn`. |
 | default termination | Present | Fatal default signals mark the task dead. |
 | `sigreturn` | Present | Internal trampoline syscall. |
-| `rt_sigprocmask` | Stub | Returns success for hosted libc startup; real masking is not complete. |
-| `sigaction` | Absent | Use `signal` for now. |
-| `sigsuspend`, `pause` | Absent | No blocking signal-wait API. |
-| process groups | Absent | No job-control signal model. |
+| `sigprocmask`, `sigpending` | Present | Signals 1–31. |
+| `sigaction` | Present | `SA_SIGINFO`, `SA_RESTART`, `SA_NODEFER`, `SA_RESETHAND`; no alternate stack. |
+| `sigsuspend`, `pause`, `alarm` | Present | `setitimer` with `ITIMER_REAL` too. |
+| `SIGCHLD` | Present | Sent when a child ends; ignoring it reaps children automatically. |
+| `SIGPIPE` | Absent | Writing to a closed pipe only returns `EPIPE`. |
+| stop and continue | Absent | `SIGSTOP`, `SIGTSTP` and `SIGCONT` do nothing. |
 
-Signal support is good enough for current apps and tests (`sigtest.elf`) but
-not yet a complete POSIX signal subsystem.
+`execve` resets ignored signals to the default as well as caught ones, where
+POSIX keeps them ignored.
 
 ## Time
 
@@ -134,7 +137,7 @@ not yet a complete POSIX signal subsystem.
 | `localtime`, `localtime_r` | Present | Alias UTC; no timezone database. |
 | `mktime` | Present | UTC interpretation. |
 | `strftime` | Partial | Common numeric/date specifiers. |
-| `nanosleep` | Absent | `sleep`/`usleep` spin-yield on the 250 Hz tick. |
+| `nanosleep` | Present | 4 ms resolution. The in-tree libc's `sleep`/`usleep` still spin-yield. |
 
 There is no locale or timezone database. Treat all broken-down time as UTC.
 
@@ -161,7 +164,6 @@ Linux-compatible substrate. Makar now provides:
 - `writev` (musl's buffered stdio writes through it)
 - `exit_group`
 - `set_tid_address`
-- `rt_sigprocmask` stub
 - `ioctl` returning `-ENOTTY`
 - `futex` stub for the current single-threaded bring-up assumption
 
@@ -178,7 +180,7 @@ get hosted binaries through early libc initialization and dynamic relocation.
 | Header | Current coverage | Important gaps |
 |---|---|---|
 | `<stdio.h>` | `FILE *` I/O, `printf` family subset, fd-backed reads/writes | no wide char, no `popen`, incomplete buffering controls |
-| `<stdlib.h>` | allocation, conversions, `qsort`, `bsearch`, env table, `system`, `sscanf` | env does not cross `execve`; no locale/multibyte family |
+| `<stdlib.h>` | allocation, conversions, `qsort`, `bsearch`, env table, `system`, `sscanf` | no locale/multibyte family |
 | `<string.h>` | memory/string basics, `strtok`, `strtok_r`, `strerror` | no collation/locale transforms |
 | `<unistd.h>` | common declarations and thin wrappers: fd I/O, `dup`, `pipe`, pids, cwd, sleep | no `alarm`, `pause`; no POSIX `fork`/`exec` wrappers yet |
 | `<dirent.h>` | `opendir`, `readdir`, `closedir` | backed by indexed syscall rather than Linux `getdents` |
