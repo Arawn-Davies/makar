@@ -213,7 +213,7 @@ The long-term goal is a self-hosting userspace. Prerequisites and approach:
 1. **musl libc**: shipped, see `toolchain/README.md`.
 
 2. **bash / dash**:
-   - Remaining requirement: `tcgetattr`/`tcsetattr` (terminal).
+   - Terminal control (`tcgetattr`/`tcsetattr`, ptys) is in place.
    - **dash** (POSIX sh, ~150 KiB) is more tractable than bash (~1 MiB) as a first shell port.
    - Near-term stand-in: extend the existing Makar shell with more builtins (pipes, redirection, variables) rather than porting dash immediately.
 

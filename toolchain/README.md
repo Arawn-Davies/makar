@@ -68,7 +68,10 @@ build the toolchain, so there they are skipped.
 `posix.c` covers files, directories, signals, processes, `posix_spawn`, `popen`,
 `poll`, time, random numbers and floating point. Add a check there when a
 port turns up a missing call. [`docs/posix.md`](../docs/posix.md) lists known gaps;
-the largest are threads and terminal control.
+the largest is threads.
+
+`build-ssh.sh` builds Dropbear, which is a good example of porting a package:
+an out-of-tree `configure` and `make`.
 
 ## Compiling on Makar with GCC
 

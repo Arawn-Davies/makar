@@ -78,6 +78,25 @@ Programs built with musl look names up themselves, asking the server in
 
 `linuxtest.elf` tests sockets over the loopback address.
 
+## SSH
+
+`ssh.elf` and `scp.elf` are Dropbear (`vendor/dropbear`), built with
+`i686-makar-gcc` by `toolchain/build-ssh.sh`. `./run.sh` runs that when it
+packages an ISO; if the toolchain has not been built, the ISO has no SSH.
+
+```text
+ssh user@host                     # a login shell on the other machine
+ssh -p 2222 user@host uname -a    # one command; its exit status is ssh's
+scp user@host:/etc/motd /tmp/     # copy a file
+```
+
+- The first connection to a host shows its key fingerprint and asks. Accepted
+  keys are kept in `~/.ssh/known_hosts`; `/root` is in memory on the live CD, so
+  there they last until reboot.
+- Log in with a password, or with a Dropbear-format key given with `-i`.
+- `scp` uses the original SCP protocol, not SFTP. The other machine needs an
+  `scp` program, which OpenSSH servers have.- No agent forwarding, which needs Unix-domain sockets.
+
 ## DNS, ping, and HTTP (wget / unzip)
 
 The lwIP stack exposes a small client surface:

@@ -63,6 +63,23 @@ else
     fi
 fi
 
+# The SSH client, from the same toolchain: starts and finds its libraries.
+echo SHELL-SMOKE: ssh-client
+exec /apps/ssh.elf -V
+rc=$?
+if [ $rc -eq 127 ]
+then
+    echo SHELL-SMOKE: [SKIP] ssh-client
+else
+    if [ $rc -eq 0 ]
+    then
+        echo SHELL-SMOKE: [PASS] ssh-client
+    else
+        echo SHELL-SMOKE: [FAIL] ssh-client
+        fail=1
+    fi
+fi
+
 echo SHELL-SMOKE: musl-dynamic
 exec /apps/muslhellodyn.elf musldyntest
 rc=$?

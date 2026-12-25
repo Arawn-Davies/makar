@@ -16,6 +16,7 @@ kept as separate, independently-licensed *programs* (e.g. `doom.elf`) and are
 | **TinyCC** | LGPLv2.1 | https://repo.or.cz/tinycc.git | `vendor/tinycc/COPYING` | In-OS C compiler `tcc.elf` |
 | **lwIP** | BSD-3-Clause | https://github.com/lwip-tcpip/lwip | `vendor/lwip/COPYING` | TCP/IP stack |
 | **microhash-ng** (Arawn Davies) | MIT | https://github.com/Arawn-Davies/microhash | `vendor/microhash-ng/LICENSE.txt` | `/etc/shadow` hashing and `microhash.elf` |
+| **Dropbear** (2026.95) with **LibTomCrypt** and **LibTomMath** | MIT-style; public domain | https://github.com/mkj/dropbear | `vendor/dropbear/LICENSE` | SSH client: `ssh.elf`, `scp.elf`. Changes are listed in `vendor/dropbear/MAKAR.md` |
 | **Limine** (v12.3.0) | BSD-2-Clause | https://github.com/limine-bootloader/limine | `vendor/limine/LICENSE` | BIOS boot binaries the installer deploys |
 | **musl** (1.2.6) | MIT | https://musl.libc.org | [`LICENSES/musl.md`](LICENSES/musl.md) | C library for programs built with `i686-makar-gcc`; `/lib/libc.so` on ISOs built with that toolchain |
 | **font8x8** (D. Hepper) | Public domain | https://github.com/dhepper/font8x8 | header note | GUI/console 8×8 bitmap font (`src/userspace/font8x8.h`) |
