@@ -105,6 +105,7 @@ Runs core userspace binaries and checks their exit status:
 - `sigtest`
 - `ringtest` (ring 3 attacking the kernel: bad `munmap`/`mprotect`/`mmap`/`brk`
   ranges, a tampered sigframe, `#DE`, `#UD`, a signal with a kernel `ESP`)
+- `linuxtest` (Linux behaviour a hosted libc relies on, via raw system calls)
 - `alloctest`
 - `ktest_uspace`
 

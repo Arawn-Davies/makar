@@ -2375,11 +2375,11 @@ static void test_fd_table(void)
     /* Lowest free slot in a fresh default table is 3. */
     int a = fd_alloc(aux);
     KTEST_ASSERT(a == 3);
-    aux->slots[a].kind = FD_KIND_FILE;
-    aux->slots[a].data = (uint8_t *)kmalloc(16);
-    KTEST_ASSERT(aux->slots[a].data != NULL);
-    aux->slots[a].size = 16;
-    aux->slots[a].pos  = 0;
+    aux->slots[a]->kind = FD_KIND_FILE;
+    aux->slots[a]->data = (uint8_t *)kmalloc(16);
+    KTEST_ASSERT(aux->slots[a]->data != NULL);
+    aux->slots[a]->size = 16;
+    aux->slots[a]->pos  = 0;
 
     /* Next alloc skips the now-occupied slot 3 -> 4. */
     int b = fd_alloc(aux);
@@ -2401,9 +2401,9 @@ static void test_fd_table(void)
     KTEST_ASSERT(fd_close(NULL, 0) == -1);
 
     /* fd_table_destroy frees any open file payloads as well as the table. */
-    aux->slots[c].kind = FD_KIND_FILE;
-    aux->slots[c].data = (uint8_t *)kmalloc(8);
-    aux->slots[c].size = 8;
+    aux->slots[c]->kind = FD_KIND_FILE;
+    aux->slots[c]->data = (uint8_t *)kmalloc(8);
+    aux->slots[c]->size = 8;
     /* Leave path[0] = '\0' so the destroy-time flush is a no-op
      * (fd_flush_one short-circuits on empty paths). */
     fd_table_destroy(aux);   /* no leaks even with an open file */
@@ -2423,8 +2423,8 @@ static void test_fd_table(void)
  *   B. lseek-past-EOF + SYS_WRITE zero-fills the gap.
  *   C. SYS_STAT on /proc/uname returns S_IFREG + non-zero size.
  *   D. SYS_STAT on a missing path returns -1.
- *   E. fd_table_clone clears `dirty` on child FILE slots and gives them
- *      their own buffer (no aliasing back to the parent).
+ *   E. dup and fork share FILE entries with a reference count; close-on-exec
+ *      drops only the marked descriptor.
  *   F. fd_close on a dirty FILE slot whose path points at a non-writable
  *      route returns -1 (flush propagates the backend error).
  * --------------------------------------------------------------------------- */
@@ -2432,7 +2432,7 @@ static void test_file_fd(void)
 {
     ktest_begin("file_fd",
                 "growable FD_KIND_FILE buffer, lseek-past-EOF zero-fill, "
-                "SYS_STAT, fork-clone-clears-dirty, flush-error propagation");
+                "SYS_STAT, dup/fork sharing, flush-error propagation");
 
     task_t *cur = task_current();
     KTEST_ASSERT(cur != NULL);
@@ -2441,7 +2441,7 @@ static void test_file_fd(void)
     /* ---- A. growable buffer (write 192 KiB past the old 64 KiB cap) ---- */
     int fd = fd_alloc(cur->fd_table);
     KTEST_ASSERT(fd >= 0);
-    fd_entry_t *e = &cur->fd_table->slots[fd];
+    fd_entry_t *e = cur->fd_table->slots[fd];
     memset(e, 0, sizeof(*e));
     e->kind     = FD_KIND_FILE;
     e->writable = 1;
@@ -2475,7 +2475,7 @@ static void test_file_fd(void)
     /* ---- B. lseek-past-EOF zero-fill ---- */
     fd = fd_alloc(cur->fd_table);
     KTEST_ASSERT(fd >= 0);
-    e = &cur->fd_table->slots[fd];
+    e = cur->fd_table->slots[fd];
     memset(e, 0, sizeof(*e));
     e->kind     = FD_KIND_FILE;
     e->writable = 1;
@@ -2539,39 +2539,39 @@ static void test_file_fd(void)
         KTEST_ASSERT(r.eax == (uint32_t)-1);
     }
 
-    /* ---- E. fork-clone clears dirty + gives the child its own buffer ---- */
+    /* ---- E. fork and dup share the open file; terminals stay private ---- */
     {
         fd_table_t *parent = fd_table_create_default();
         KTEST_ASSERT(parent != NULL);
         int pfd = fd_alloc(parent);
         KTEST_ASSERT(pfd >= 0);
-        fd_entry_t *pe = &parent->slots[pfd];
-        memset(pe, 0, sizeof(*pe));
+        fd_entry_t *pe = parent->slots[pfd];
         pe->kind     = FD_KIND_FILE;
         pe->writable = 1;
         pe->data     = (uint8_t *)kmalloc(32);
         pe->capacity = 32;
         pe->size     = 4;
-        pe->dirty    = 1;
         memcpy(pe->data, "abcd", 4);
-        /* No path so any accidental flush is harmless. */
+        /* No path, so nothing is written back. */
+
+        int dfd = fd_dup(parent, pfd, 10);
+        KTEST_ASSERT(dfd == 10);
+        KTEST_ASSERT(parent->slots[dfd] == pe && pe->refs == 1);
+        parent->cloexec[dfd] = 1;
 
         fd_table_t *child = fd_table_clone(parent);
         KTEST_ASSERT(child != NULL);
-        fd_entry_t *ce = &child->slots[pfd];
-        KTEST_ASSERT(ce->kind == FD_KIND_FILE);
-        KTEST_ASSERT(ce->data != pe->data);          /* deep copy */
-        KTEST_ASSERT(ce->size == 4);
-        KTEST_ASSERT(ce->dirty == 0);                /* the key invariant */
-        KTEST_ASSERT(memcmp(ce->data, "abcd", 4) == 0);
+        KTEST_ASSERT(child->slots[pfd] == pe && child->slots[dfd] == pe);
+        KTEST_ASSERT(pe->refs == 3);
+        KTEST_ASSERT(child->slots[0] != parent->slots[0]);
 
-        /* Mutating the parent buffer must not show up in the child. */
-        pe->data[0] = 'X';
-        KTEST_ASSERT(ce->data[0] == 'a');
+        fd_close_on_exec(child);
+        KTEST_ASSERT(fd_get(child, dfd) == NULL);
+        KTEST_ASSERT(fd_get(child, pfd) == pe);
 
-        /* Tear down without flushing (path empty). */
-        pe->dirty = 0;
+        /* The file outlives the parent's descriptors, until the last close. */
         fd_table_destroy(parent);
+        KTEST_ASSERT(pe->refs == 0 && pe->data[0] == 'a');
         fd_table_destroy(child);
     }
 
@@ -2584,7 +2584,7 @@ static void test_file_fd(void)
         fd_table_t *t = fd_table_create_default();
         KTEST_ASSERT(t != NULL);
         int xfd = fd_alloc(t);
-        fd_entry_t *xe = &t->slots[xfd];
+        fd_entry_t *xe = t->slots[xfd];
         memset(xe, 0, sizeof(*xe));
         xe->kind     = FD_KIND_FILE;
         xe->writable = 1;

@@ -74,8 +74,8 @@ advancing.
 | `read`, `write` | Present | File, pipe, terminal, and keyboard paths. |
 | `close` | Present | Flushes dirty file buffers. |
 | `lseek` | Present | `SEEK_SET`, `SEEK_CUR`, `SEEK_END`. |
-| `dup` | Present | Allocates the lowest free fd. |
-| `dup2` | Present | Duplicates onto a requested fd, closing it first. |
+| `dup` | Present | Allocates the lowest free fd; shares the open file, offset included. |
+| `dup2` | Present | Shares the open file with a requested fd, closing it first. |
 | `pipe` | Present | 4 KiB ring with reader/writer refcounts. |
 | `fcntl` | Partial | `F_GETFL` and `F_SETFL`; only documented bits are meaningful. |
 | `stat`, `fstat` | Partial | Linux-shaped `struct stat`, limited fields, no permission enforcement. |

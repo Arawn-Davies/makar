@@ -477,6 +477,7 @@ int elf_exec(const char *path, int argc, const char *const *argv)
      * the fresh-task path (exec_task_entry) page_dir is paging_kernel_pd()
      * and must NOT be freed.  The selector below handles both cases. */
     task_t *cur = task_current();
+    fd_close_on_exec(cur->fd_table);
     uint32_t *old_pd = cur->page_dir;
     /* The new image can't reach the old one's surfaces; release them now rather
      * than holding their table slots until this task exits. */

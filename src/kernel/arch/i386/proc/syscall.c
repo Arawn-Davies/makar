@@ -342,15 +342,18 @@ static long syscall_fd_write(int fd, const char *buf, uint32_t len)
         return r;
     } else if (e->kind == FD_KIND_FILE) {
         if (!e->writable) return -1;
+        while (e->flushing) task_yield();
+        /* Another task may share this file and move its buffer. */
+        preempt_disable();
         if (e->append) e->pos = e->size;
         uint64_t want_end = (uint64_t)e->pos + (uint64_t)len;
-        if (want_end > SYSCALL_FILE_MAX) return -1;        /* EFBIG */
+        if (want_end > SYSCALL_FILE_MAX) { preempt_enable(); return -1; }   /* EFBIG */
         if (want_end > e->capacity) {
             uint32_t new_cap = e->capacity ? e->capacity : SYSCALL_FILE_INITIAL;
             while ((uint64_t)new_cap < want_end) new_cap <<= 1;
             if (new_cap > SYSCALL_FILE_MAX) new_cap = SYSCALL_FILE_MAX;
             uint8_t *p = (uint8_t *)krealloc(e->data, new_cap);
-            if (!p) return -1;                              /* ENOMEM */
+            if (!p) { preempt_enable(); return -1; }        /* ENOMEM */
             if (new_cap > e->capacity)
                 memset(p + e->capacity, 0, new_cap - e->capacity);
             e->data = p; e->capacity = new_cap;
@@ -360,6 +363,7 @@ static long syscall_fd_write(int fd, const char *buf, uint32_t len)
         e->pos += len;
         if (e->pos > e->size) e->size = e->pos;
         e->dirty = 1;
+        preempt_enable();
         return (long)len;
     } else if (e->kind == FD_KIND_PIPE) {
         if (!e->pipe_is_writer || !e->pipe) return -1;
@@ -399,7 +403,9 @@ static long syscall_file_pread(fd_entry_t *e, uint8_t *dst, uint64_t off, uint32
     uint32_t avail = ((uint64_t)e->size - off) < (uint64_t)n
                    ? (uint32_t)((uint64_t)e->size - off) : n;
     if (e->lazy) return pagecache_read(e->path, e->size, (uint32_t)off, dst, avail);
+    preempt_disable();
     memcpy(dst, e->data + (uint32_t)off, avail);
+    preempt_enable();
     return (long)avail;
 }
 
@@ -774,12 +780,14 @@ static void syscall_dispatch_inner(registers_t *regs)
             if (r < 0) { regs->eax = (uint32_t)-1; }
             else { e->pos += (uint32_t)r; regs->eax = (uint32_t)r; }
         } else if (e->kind == FD_KIND_FILE) {
-            uint32_t avail = e->size - e->pos;
+            preempt_disable();       /* the buffer may be shared; see write */
+            uint32_t avail = (e->pos < e->size) ? e->size - e->pos : 0;
             uint32_t n     = (len < avail) ? len : avail;
             if (n > 0) {
                 memcpy(buf, e->data + e->pos, n);
                 e->pos += n;
             }
+            preempt_enable();
             regs->eax = n;   /* 0 signals EOF when avail was 0 */
         } else if (e->kind == FD_KIND_BLOCKDEV) {
             long r = vfs_blockdev_pread(e->dev_node, buf, len, e->pos);
@@ -1355,7 +1363,7 @@ static void syscall_dispatch_inner(registers_t *regs)
         uint32_t dev_sz = 0;
         int dev_node = vfs_blockdev_lookup(path, &dev_sz);
         if (dev_node >= 0) {
-            fd_entry_t *de = &cur->fd_table->slots[fd];
+            fd_entry_t *de = cur->fd_table->slots[fd];
             memset(de, 0, sizeof(*de));
             de->kind     = FD_KIND_BLOCKDEV;
             de->size     = dev_sz;
@@ -1371,7 +1379,7 @@ static void syscall_dispatch_inner(registers_t *regs)
         int o_append = (flags & O_APPEND) != 0;
         int exists   = vfs_file_exists(path);
 
-        fd_entry_t *e = &cur->fd_table->slots[fd];
+        fd_entry_t *e = cur->fd_table->slots[fd];
         memset(e, 0, sizeof(*e));
 
         if (!exists) {
@@ -1449,6 +1457,7 @@ static void syscall_dispatch_inner(registers_t *regs)
 
         e->writable = writable ? 1 : 0;
         e->append   = o_append ? 1 : 0;
+        cur->fd_table->cloexec[fd] = (flags & O_CLOEXEC) ? 1 : 0;
         /* Inline-copy the path for close-flush. */
         {
             uint32_t n = 0;
@@ -1492,7 +1501,7 @@ static void syscall_dispatch_inner(registers_t *regs)
         /* Mark the reader slot allocated (so fd_alloc finds a different
          * slot for the writer).  Set kind to NONE briefly is wrong;
          * instead temporarily install the kind, then fix up after alloc. */
-        fd_entry_t *re = &tbl->slots[rfd];
+        fd_entry_t *re = tbl->slots[rfd];
         re->kind = FD_KIND_PIPE;            /* reserve slot */
         int wfd = fd_alloc(tbl);
         if (wfd < 0) {
@@ -1500,7 +1509,7 @@ static void syscall_dispatch_inner(registers_t *regs)
             regs->eax = (uint32_t)-1;
             break;
         }
-        fd_entry_t *we = &tbl->slots[wfd];
+        fd_entry_t *we = tbl->slots[wfd];
         we->kind = FD_KIND_PIPE;
         pipe_ring_t *ring = (pipe_ring_t *)kmalloc(sizeof(*ring));
         if (!ring) {
@@ -1523,65 +1532,19 @@ static void syscall_dispatch_inner(registers_t *regs)
     }
 
     /* ------------------------------------------------------------------
-     * SYS_DUP(41): duplicate oldfd onto the lowest-numbered free fd.
-     * EBX = oldfd
-     * Returns: new fd on success, -1 on error (bad oldfd / table full).
-     *
-     * Same shallow-copy semantics as SYS_DUP2 below (FD_KIND_PIPE shares
-     * the ring via refcount bump; FILE slots alias their buffer pointer).
+     * SYS_DUP(41): EBX=oldfd.  SYS_DUP2(63): EBX=oldfd, ECX=newfd.
+     * Both descriptors then share one open file, offset included.
+     * Return the new fd, or -1.
      * ------------------------------------------------------------------ */
     case SYS_DUP: {
-        int oldfd = (int)regs->ebx;
         task_t *cur = task_current();
-        fd_table_t *tbl = cur ? cur->fd_table : NULL;
-        if (!tbl) { regs->eax = (uint32_t)-1; break; }
-        fd_entry_t *oe = fd_get(tbl, oldfd);
-        if (!oe) { regs->eax = (uint32_t)-1; break; }
-        int newfd = fd_alloc(tbl);
-        if (newfd < 0) { regs->eax = (uint32_t)-1; break; }
-        fd_entry_t *ne = &tbl->slots[newfd];
-        memcpy(ne, oe, sizeof(*ne));
-        if (oe->kind == FD_KIND_PIPE && ne->pipe) {
-            if (ne->pipe_is_writer) ne->pipe->refcount_w++;
-            else                    ne->pipe->refcount_r++;
-        }
-        regs->eax = (uint32_t)newfd;
+        regs->eax = (uint32_t)fd_dup(cur ? cur->fd_table : NULL, (int)regs->ebx, 0);
         break;
     }
-
-    /* ------------------------------------------------------------------
-     * SYS_DUP2(63): duplicate oldfd onto newfd, closing newfd first.
-     * EBX = oldfd, ECX = newfd
-     * Returns: newfd on success, -1 on error.
-     *
-     * For FD_KIND_PIPE the underlying ring is shared (refcount bump);
-     * other kinds shallow-copy the slot, with FILE slots intentionally
-     * NOT deep-copying their buffer -- dup2 of a FILE-kind fd today
-     * aliases the buffer pointer, which is undefined behaviour for
-     * concurrent writes but matches the "no real open_file_t" stance.
-     * ------------------------------------------------------------------ */
     case SYS_DUP2: {
-        int oldfd = (int)regs->ebx;
-        int newfd = (int)regs->ecx;
         task_t *cur = task_current();
-        fd_table_t *tbl = cur ? cur->fd_table : NULL;
-        if (!tbl || newfd < 0 || newfd >= TASK_MAX_FDS) {
-            regs->eax = (uint32_t)-1; break;
-        }
-        fd_entry_t *oe = fd_get(tbl, oldfd);
-        if (!oe) { regs->eax = (uint32_t)-1; break; }
-        if (oldfd == newfd) { regs->eax = (uint32_t)newfd; break; }
-        /* Close target if currently open (ignore close errors -- POSIX). */
-        if (tbl->slots[newfd].kind != FD_KIND_NONE) {
-            (void)fd_close(tbl, newfd);
-        }
-        fd_entry_t *ne = &tbl->slots[newfd];
-        memcpy(ne, oe, sizeof(*ne));
-        if (oe->kind == FD_KIND_PIPE && ne->pipe) {
-            if (ne->pipe_is_writer) ne->pipe->refcount_w++;
-            else                    ne->pipe->refcount_r++;
-        }
-        regs->eax = (uint32_t)newfd;
+        regs->eax = (uint32_t)fd_dup2(cur ? cur->fd_table : NULL,
+                                      (int)regs->ebx, (int)regs->ecx);
         break;
     }
 
@@ -2353,7 +2316,7 @@ static void syscall_dispatch_inner(registers_t *regs)
         if (sid < 0) { regs->eax = (uint32_t)-1; break; }
         int fd = fd_alloc(cur->fd_table);
         if (fd < 0) { ksock_close(sid); regs->eax = (uint32_t)-1; break; }  /* EMFILE */
-        fd_entry_t *e = &cur->fd_table->slots[fd];
+        fd_entry_t *e = cur->fd_table->slots[fd];
         memset(e, 0, sizeof(*e));
         e->kind    = FD_KIND_SOCKET;
         e->sock_id = sid;
@@ -2546,6 +2509,8 @@ static void syscall_dispatch_inner(registers_t *regs)
      * SYS_FCNTL(55): minimal Linux-style fcntl.
      *   F_GETFL (3) -> returns the fd's flags
      *   F_SETFL (4) -> replaces them (only O_NONBLOCK is meaningful today)
+     *   F_DUPFD (0) / F_DUPFD_CLOEXEC (1030) -> lowest free fd >= arg
+     *   F_GETFD (1) / F_SETFD (2) -> the close-on-exec bit
      * Returns the flags / 0 on success, negative errno on bad fd / cmd.
      * ------------------------------------------------------------------ */
     case SYS_FCNTL: {
@@ -2562,6 +2527,15 @@ static void syscall_dispatch_inner(registers_t *regs)
              * silently dropped (Linux does similar masking). */
             e->flags = (uint32_t)(arg & FD_FLAG_NONBLOCK);
             regs->eax = 0u;
+        } else if (cmd == F_GETFD) {
+            regs->eax = t->fd_table->cloexec[fd] ? FD_CLOEXEC : 0u;
+        } else if (cmd == F_SETFD) {
+            t->fd_table->cloexec[fd] = (arg & FD_CLOEXEC) ? 1 : 0;
+            regs->eax = 0u;
+        } else if (cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC) {
+            int nfd = fd_dup(t->fd_table, fd, (int)arg);
+            if (nfd >= 0 && cmd == F_DUPFD_CLOEXEC) t->fd_table->cloexec[nfd] = 1;
+            regs->eax = (uint32_t)(nfd >= 0 ? nfd : -24);   /* -EMFILE */
         } else {
             regs->eax = (uint32_t)-22;   /* -EINVAL */
         }

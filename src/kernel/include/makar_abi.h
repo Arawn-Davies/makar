@@ -27,8 +27,13 @@ struct timespec { int tv_sec; int tv_nsec; };
 #endif
 
 /* fcntl cmd values (Linux i386 ABI subset). */
+#define F_DUPFD  0
+#define F_GETFD  1
+#define F_SETFD  2
 #define F_GETFL  3
 #define F_SETFL  4
+#define F_DUPFD_CLOEXEC 1030
+#define FD_CLOEXEC 1
 
 /* open() flags -- low 2 bits are the access mode; the rest are status flags.
  * Values mirror the Linux i386 ABI. */
@@ -39,6 +44,7 @@ struct timespec { int tv_sec; int tv_nsec; };
 #define O_CREAT   0100    /* create file if it doesn't exist              */
 #define O_TRUNC   01000   /* truncate to zero length on open              */
 #define O_APPEND  02000   /* writes always land at end                    */
+#define O_CLOEXEC 02000000 /* close on execve                             */
 
 /* one screen cell passed to SYS_PUTCH_AT; clr is a VGA attribute byte. */
 #ifndef _MAKAR_TTY_CELL_DEFINED

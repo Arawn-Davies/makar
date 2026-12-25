@@ -690,6 +690,7 @@ void task_terminate(task_t *t, int status)
     surface_release_task(t);
 
     t->exit_status = status;
+    fd_table_hangup(t->fd_table);   /* no-op after task_exit's full close */
 
     /* Decide whether to leave a zombie behind for wait4.  Only makes
      * sense when the parent is a live ring-3 task that could plausibly
@@ -707,6 +708,15 @@ void task_terminate(task_t *t, int status)
 
 void __attribute__((noreturn)) task_exit(void)
 {
+    /* Close files here, in the task's own context, where a write-back may
+     * sleep.  A reader waiting for EOF on our pipe must not depend on when
+     * this pool slot gets reused. */
+    if (current_task && current_task->fd_table) {
+        fd_table_t *fds = current_task->fd_table;
+        current_task->fd_table = NULL;
+        fd_table_destroy(fds);
+    }
+
     disable_interrupts();
     if (current_task) {
         /* Auto-reap any of our own zombie children -- they have no

@@ -21,11 +21,14 @@
  * when the
  * `dirty` bit is set.  The path the fd was opened against is kept inline
  * on the slot so close-flush can name the destination without a second
- * lookup; the open_file_t refactor that would deduplicate this lives on
- * the slice list for pipe(2)/dup(2).
+ * lookup.
+ *
+ * A slot points at an fd_entry_t, which plays the part of Linux's open file
+ * description: dup() and fork() share it, so the offset, the buffer and the
+ * socket behind it exist once and are released by the last close.
  */
 
-#define TASK_MAX_FDS  16
+#define TASK_MAX_FDS  64
 
 typedef enum {
     FD_KIND_NONE       = 0,   /* slot is free                              */
@@ -64,6 +67,7 @@ typedef struct pipe_ring {
 
 typedef struct {
     fd_kind_t kind;
+    int       refs;     /* references beyond the first; 0 = sole owner */
     /* file-kind state (zero/NULL for other kinds) */
     uint8_t  *data;     /* kmalloc'd buffer, owned by this slot      */
     uint32_t  size;     /* logical EOF in data (also device size for BLOCKDEV) */
@@ -74,6 +78,7 @@ typedef struct {
     int       sock_id;  /* FD_KIND_SOCKET: ksock pool index           */
     uint8_t   dirty;    /* FILE: data differs from on-disk; flush on close */
     uint8_t   writable; /* FILE: opened with O_WRONLY or O_RDWR        */
+    uint8_t   flushing; /* FILE: a write-back is running; writers wait    */
     uint8_t   append;   /* FILE: O_APPEND -- force pos = size before write */
     uint8_t   lazy;     /* FILE: read-only, demand-streamed via the page cache
                          * (data == NULL; reads served by path+size+pos)   */
@@ -86,7 +91,8 @@ typedef struct {
 } fd_entry_t;
 
 typedef struct fd_table {
-    fd_entry_t slots[TASK_MAX_FDS];
+    fd_entry_t *slots[TASK_MAX_FDS];     /* NULL or kind NONE = free */
+    uint8_t     cloexec[TASK_MAX_FDS];   /* FD_CLOEXEC, per descriptor */
 } fd_table_t;
 
 /*
@@ -102,18 +108,18 @@ fd_table_t *fd_table_create_default(void);
 void fd_table_destroy(fd_table_t *tbl);
 
 /*
- * fd_table_clone -- deep-copy a table for fork().  Each FILE-kind slot's
- * data buffer is kmalloc'd separately so parent and child have independent
- * seek/write state.  This diverges from POSIX (which shares one open-file
- * description across forks); a refactor to refcounted open_file_t is on
- * the slice list for pipe(2)/dup(2).  Returns NULL on OOM (and unwinds
- * any partially-cloned slots).
+ * fd_table_clone -- the child's table for fork().  Files, block devices and
+ * sockets are shared with the parent.  Terminal and pipe entries are copied
+ * (pipe ends are reference counted in the ring) so that a child switching its
+ * stdin to O_NONBLOCK does not leave the shell's stdin that way.  Returns NULL
+ * on OOM.
  */
 fd_table_t *fd_table_clone(const fd_table_t *src);
 
 /*
- * fd_alloc -- return the lowest free fd index, or -1 if the table is full.
- * The slot is left as FD_KIND_NONE; caller fills in kind/data/size/pos.
+ * fd_alloc -- return the lowest free fd, or -1 if the table is full or memory
+ * is short.  Its slot holds a zeroed entry of kind NONE, which stays free until
+ * the caller sets a kind.
  */
 int fd_alloc(fd_table_t *tbl);
 
@@ -127,6 +133,18 @@ fd_entry_t *fd_get(fd_table_t *tbl, int fd);
  * Returns 0 on success, -1 if fd is invalid.
  */
 int fd_close(fd_table_t *tbl, int fd);
+
+/* Share oldfd's entry with the lowest free fd >= minfd (dup, F_DUPFD), or with
+ * newfd after closing it (dup2).  Return the fd, or -1. */
+int fd_dup(fd_table_t *tbl, int oldfd, int minfd);
+int fd_dup2(fd_table_t *tbl, int oldfd, int newfd);
+
+/* execve: close every descriptor marked FD_CLOEXEC. */
+void fd_close_on_exec(fd_table_t *tbl);
+
+/* A task was killed from the scheduler, where nothing may block.  Drop its pipe
+ * ends now so the other side sees EOF; the rest waits for fd_table_destroy. */
+void fd_table_hangup(fd_table_t *tbl);
 
 /* ------------------------------------------------------------------------
  * Generic in-kernel terminal I/O on the *calling task's* standard streams.
