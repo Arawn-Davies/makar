@@ -32,6 +32,7 @@
 #include <kernel/serial.h>
 #include <kernel/isr.h>
 #include <kernel/syscall.h>
+#include <kernel/vmm.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -42,9 +43,7 @@
 extern struct task *task_get(int i);
 extern int          task_count(void);
 
-#define SIG_TABLE_MAX_TASKS 8   /* must match MAX_TASKS in task.h */
-
-static sig_handler_t s_handlers[SIG_TABLE_MAX_TASKS][NSIG];
+static sig_handler_t s_handlers[MAX_TASKS][NSIG];
 
 /* Map a task_t* back to its slot index by linear search across the
  * pool.  task_count() is tiny (≤ MAX_TASKS) so this is cheaper than
@@ -259,6 +258,38 @@ static const uint8_t s_sigreturn_trampoline[8] = {
     0x90,
 };
 
+/* The sigframe must lie in the user stack.  ESP is whatever ring 3 left in it,
+ * so without this check the kernel would write the frame anywhere it can. */
+int sig_frame_in_stack(uint32_t base)
+{
+    return base >= USER_STACK_TOP - USER_STACK_PAGES * 4096u &&
+           base <= USER_STACK_TOP - sizeof(sigframe_t);
+}
+
+/* Flags ring 3 may set for itself: CF PF AF ZF SF TF DF OF AC ID.  IOPL, IF,
+ * NT, RF and VM are the kernel's (IOPL=3 would grant raw port I/O). */
+#define EFLAGS_USER_MASK 0x00240DD5u
+#define EFLAGS_FIXED     0x00000202u   /* IF + the always-one bit */
+
+void sig_restore_frame(registers_t *regs, const sigframe_t *sf)
+{
+    regs->eip     = sf->saved_eip;
+    regs->eflags  = (sf->saved_eflags & EFLAGS_USER_MASK) | EFLAGS_FIXED;
+    regs->useresp = sf->saved_useresp;
+    regs->eax     = sf->saved_eax;
+    regs->ebx     = sf->saved_ebx;
+    regs->ecx     = sf->saved_ecx;
+    regs->edx     = sf->saved_edx;
+    regs->esi     = sf->saved_esi;
+    regs->edi     = sf->saved_edi;
+    regs->ebp     = sf->saved_ebp;
+    /* The frame sits in user memory, so its selectors are not trusted: a
+     * ring-0 CS would iret into user code at full privilege. */
+    regs->cs      = 0x1Bu;
+    regs->ss      = 0x23u;
+    regs->ds      = 0x23u;
+}
+
 void signal_check_user(registers_t *regs)
 {
     /* Only consider tasks about to iret to ring 3.  The CS low two
@@ -292,6 +323,13 @@ void signal_check_user(registers_t *regs)
          * same CR3 are safe.  Sigframe is ~70 bytes, well under one
          * page, so we don't cross the stack-page boundary in practice. */
         uint32_t base = regs->useresp - sizeof(sigframe_t);
+        if (!sig_frame_in_stack(base)) {
+            Serial_WriteString("[signal] no user stack for handler; killing pid=");
+            Serial_WriteDec((uint32_t)t->pid);
+            Serial_WriteString("\n");
+            t->exit_status = SIGSEGV;
+            task_exit();   /* noreturn */
+        }
         sigframe_t *uf = (sigframe_t *)(uintptr_t)base;
 
         uf->ret_addr     = base + (uint32_t)offsetof(sigframe_t, trampoline);

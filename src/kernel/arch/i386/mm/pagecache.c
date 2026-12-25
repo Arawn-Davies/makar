@@ -132,10 +132,12 @@ static pcpage_t *pc_get(const char *path, uint32_t hash, uint32_t pidx)
     if (frame && pmm_ref_count(frame) != 1) {
         pmm_free_frame(frame);
         frame = 0;
+        p->frame = 0;                  /* the slot no longer owns it */
+        p->valid = 0;
     }
     if (!frame) {
         frame = pmm_alloc_frame();     /* refcount 1: the cache's own ref */
-        if (!frame) return 0;          /* OOM: leave the slot untouched */
+        if (frame == PMM_ALLOC_ERROR) return 0;   /* OOM: slot stays empty */
     }
 
     long got = vfs_read_at(path, pidx * PC_PGSZ, (void *)frame, PC_PGSZ);

@@ -18,7 +18,7 @@
 /* User virtual address layout.
  * Both addresses sit above the 256 MiB kernel identity window (PDE 64+). */
 #define USER_CODE_BASE   0x40000000u   /* user code mapped here         */
-#define USER_STACK_TOP   0xBFFF0000u   /* user stack top; one page below */
+/* USER_STACK_TOP comes from kernel/vmm.h; this test maps one page below it. */
 
 /*
  * Position-independent i386 machine code with debug checkpoints.

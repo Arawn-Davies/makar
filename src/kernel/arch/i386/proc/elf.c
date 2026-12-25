@@ -21,6 +21,7 @@
 #include <kernel/ring3.h>
 #include <kernel/descr_tbl.h>
 #include <kernel/task.h>
+#include <kernel/surface.h>
 #include <kernel/syscall.h>
 #include <kernel/tty.h>
 #include <kernel/timer.h>
@@ -36,7 +37,7 @@
  * sh.c).  32 KiB is well clear of that and still cheap; auto-grow can
  * come later if a workload outgrows this.  Stack lives at
  * [ELF_STACK_TOP - USER_STACK_PAGES*PAGE_SIZE, ELF_STACK_TOP). */
-#define USER_STACK_PAGES  8u
+/* (USER_STACK_PAGES itself is in kernel/vmm.h, shared with signal.c.) */
 
 /* Maximum ELF file size that the staging buffer can hold.  Sized for the
  * largest image we load whole: musl's libc.so / ld-musl (~820 KiB) and tcc.elf
@@ -477,6 +478,9 @@ int elf_exec(const char *path, int argc, const char *const *argv)
      * and must NOT be freed.  The selector below handles both cases. */
     task_t *cur = task_current();
     uint32_t *old_pd = cur->page_dir;
+    /* The new image can't reach the old one's surfaces; release them now rather
+     * than holding their table slots until this task exits. */
+    surface_release_task(cur);
     cur->page_dir = pd;
     tss_set_kernel_stack((uint32_t)(cur->stack + TASK_STACK_SIZE));
     vmm_switch(pd);

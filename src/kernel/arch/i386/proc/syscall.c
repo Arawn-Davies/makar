@@ -62,13 +62,6 @@
 #include <kernel/admin.h>
 #include <kernel/auth.h>
 
-/* USER_STACK_TOP / USER_STACK_PAGES - matches elf.c; defined locally to
- * avoid pulling that header into syscall.c just for these constants.
- * Stack grows down from USER_STACK_TOP in USER_STACK_PAGES mapped 4 KiB
- * pages; keep these two in sync with the matching defines in elf.c. */
-#define USER_STACK_TOP    0xBFFF0000u
-#define USER_STACK_PAGES  8u
-
 /* System clipboard: one kernel-held buffer shared across all tasks, so
  * Cut/Copy/Paste work between GUI apps (SYS_CLIP_SET / SYS_CLIP_GET). */
 static char    *g_clip;
@@ -1606,6 +1599,9 @@ static void syscall_dispatch_inner(registers_t *regs)
          * handler maps a zeroed frame for any access in [user_brk_base,
          * user_brk).  This keeps a multi-MiB growth (e.g. doom's 6 MiB zone)
          * from stalling every other task in one interrupts-off syscall. */
+        /* The heap ends where the mmap window starts; past that a break would
+         * overlap mappings and eventually the kernel. */
+        if (new_brk > USER_MMAP_BASE) { regs->eax = t->user_brk; break; }
         if (t->user_brk_base == 0) t->user_brk_base = t->user_brk;
         t->user_brk = new_brk;
         regs->eax   = new_brk;
@@ -1633,7 +1629,8 @@ static void syscall_dispatch_inner(registers_t *regs)
         uint32_t pgoff = regs->ebp;          /* file offset in 4 KiB pages */
         task_t  *t     = task_current();
 
-        if (!t || len == 0) { regs->eax = (uint32_t)-1; break; }
+        /* The upper bound also keeps the page arithmetic below from wrapping. */
+        if (!t || len == 0 || len > USER_STACK_TOP) { regs->eax = (uint32_t)-1; break; }
 
         uint32_t pages  = (len + 0xFFFu) >> 12;
         int      fixed  = (flags & MMAP_MAP_FIXED) != 0;
@@ -1645,13 +1642,14 @@ static void syscall_dispatch_inner(registers_t *regs)
         uint32_t base;
         if (fixed) {
             base = addr & ~0xFFFu;
-            if (base < 0x10000000u || base + (pages << 12) > 0xBFFF0000u) {
+            if (!vmm_user_range_ok(base, pages << 12)) {
                 regs->eax = (uint32_t)-1; break;
             }
         } else {
             if (t->mmap_next == 0) t->mmap_next = USER_MMAP_BASE;
             base = t->mmap_next;
-            if (base + (pages << 12) >= 0xBFFF0000u - (8u * 0x1000u)) {
+            uint32_t limit = USER_STACK_TOP - USER_STACK_PAGES * 0x1000u;
+            if (base >= limit || (pages << 12) >= limit - base) {
                 regs->eax = (uint32_t)-1; break;
             }
             t->mmap_next = base + (pages << 12);
@@ -1718,6 +1716,7 @@ static void syscall_dispatch_inner(registers_t *regs)
         uint32_t prot = regs->edx;
         task_t  *t    = task_current();
         if (!t || len == 0) { regs->eax = (uint32_t)-1; break; }
+        if (!vmm_user_range_ok(regs->ebx, len)) { regs->eax = (uint32_t)-22; break; }  /* -EINVAL */
         uint32_t pages  = ((regs->ebx & 0xFFFu) + len + 0xFFFu) >> 12;
         uint32_t mflags = VMM_FLAG_USER |
                           ((prot & 0x2u /*PROT_WRITE*/) ? VMM_FLAG_WRITABLE : 0);
@@ -1730,14 +1729,18 @@ static void syscall_dispatch_inner(registers_t *regs)
     /* ------------------------------------------------------------------
      * SYS_MUNMAP(91): unmap + free a range previously returned by mmap2.
      * EBX=addr, ECX=len.  No address reuse (mmap_next never rewinds) --
-     * fine for bring-up.  Returns 0 (we don't validate the range).
+     * fine for bring-up.  Returns 0, or -EINVAL outside user space.
      * ------------------------------------------------------------------ */
     case SYS_MUNMAP: {
         uint32_t addr = regs->ebx & ~0xFFFu;
         uint32_t len  = regs->ecx;
         task_t  *t    = task_current();
+        if (len && !vmm_user_range_ok(regs->ebx, len)) {
+            regs->eax = (uint32_t)-22;   /* -EINVAL */
+            break;
+        }
         if (t && len) {
-            uint32_t pages = (len + 0xFFFu) >> 12;
+            uint32_t pages = ((regs->ebx & 0xFFFu) + len + 0xFFFu) >> 12;
             for (uint32_t i = 0; i < pages; i++)
                 vmm_unmap_and_free(t->page_dir, addr + (i << 12));  /* release frames, not just PTEs */
         }
@@ -2576,8 +2579,7 @@ static void syscall_dispatch_inner(registers_t *regs)
         uint32_t base = regs->useresp - 4u;
         /* Range check: sigframe must lie inside the user stack range
          * we manage -- USER_STACK_PAGES pages below USER_STACK_TOP. */
-        if (base < (USER_STACK_TOP - USER_STACK_PAGES * 4096u) ||
-            base + sizeof(sigframe_t) > USER_STACK_TOP) {
+        if (!sig_frame_in_stack(base)) {
             Serial_WriteString("[signal] sigreturn: out-of-range frame; "
                                "killing pid=");
             Serial_WriteDec(t ? (uint32_t)t->pid : 0u);
@@ -2599,19 +2601,7 @@ static void syscall_dispatch_inner(registers_t *regs)
             task_yield();
             break;
         }
-        regs->eip      = sf.saved_eip;
-        regs->cs       = sf.saved_cs;
-        regs->eflags   = sf.saved_eflags;
-        regs->useresp  = sf.saved_useresp;
-        regs->ss       = sf.saved_ss;
-        regs->eax      = sf.saved_eax;
-        regs->ebx      = sf.saved_ebx;
-        regs->ecx      = sf.saved_ecx;
-        regs->edx      = sf.saved_edx;
-        regs->esi      = sf.saved_esi;
-        regs->edi      = sf.saved_edi;
-        regs->ebp      = sf.saved_ebp;
-        regs->ds       = sf.saved_ds;
+        sig_restore_frame(regs, &sf);
         break;
     }
 

@@ -82,7 +82,7 @@ without a detailed errno. Check the wrapper before assuming Linux parity.
 | 141 | `SYS_READDIR` | `path, index, dirent *` | indexed Makar syscall, libc wraps it |
 | 146 | `SYS_WRITEV` | `fd, iovec *, iovcnt` | gather-write; shares the `SYS_WRITE` dispatch. musl's buffered stdio writes through this |
 | 158 | `SYS_YIELD` | none | scheduler yield |
-| 125 | `SYS_MPROTECT` | `addr, len, prot` | rewrites PTE R/W/USER over the range (`ld.so` RELRO); no NX on i386 |
+| 125 | `SYS_MPROTECT` | `addr, len, prot` | rewrites PTE R/W/USER over the range (`ld.so` RELRO); a frame others also hold becomes copy-on-write rather than writable; no NX on i386 |
 | 175 | `SYS_RT_SIGPROCMASK` | Linux args | startup compatibility stub |
 | 192 | `SYS_MMAP2` | `addr, len, prot, flags, fd, pgoff` | anon non-fixed = demand-paged reserve; a **read-only** file map shares page-cache frames (`pagecache_acquire` — one libc.so in RAM for all mappers); writable/tmpfs/anon-fixed take a private frame (bss tail zeroed) — backs musl `ld.so`'s library maps |
 | 240 | `SYS_FUTEX` | Linux args | single-threaded compatibility stub |
@@ -142,9 +142,9 @@ See `kernel/surface.h` for the lifetime model.
 | 264 | `SYS_SURFACE_DESTROY` | `id` | drop the creator ref; `0` ok, `-1` error |
 
 A surface stays alive while its creator reference is held **or** any task still
-has it mapped; its frames are reclaimed once neither holds. On task teardown
-the kernel unmaps the dying task's surface pages **before** its page directory
-is torn down, so the shared frames are never double-freed.
+has it mapped; its frames are reclaimed once neither holds. Each mapping holds
+its own frame references, so `munmap` or task exit releases only that mapping.
+`fork` leaves a mapped surface shared (not copy-on-write); `execve` releases it.
 
 ### IPC (synchronous message passing)
 

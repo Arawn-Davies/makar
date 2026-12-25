@@ -90,6 +90,7 @@ ISR_NOERRCODE(128)
  * up for kernel mode segments, calls the C-level fault handler,
  * and finally restores the stack frame. */
 isr_common_stub:
+    cld                          /* ring 3 may have set DF; C code assumes it clear */
     pusha                        /* Pushes edi, esi, ebp, esp, ebx, edx, edx, eax */
 
     movw %ds, %ax                /* Lower 16-bits of eax = ds. */
@@ -126,6 +127,7 @@ isr_common_stub:
  * up for kernel mode segments, calls the C-level fault handler,
  * and finally restores the stack frame. */
 irq_common_stub:
+    cld                          /* ring 3 may have set DF; C code assumes it clear */
     pusha                        /* Pushes edi, esi, ebp, esp, ebx, edx, ecx, eax */
 
     movw %ds, %ax                /* Lower 16 bits of eax = ds. */

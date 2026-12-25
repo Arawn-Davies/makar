@@ -92,9 +92,24 @@ void vmm_protect_page(uint32_t *pd, uint32_t virt, uint32_t flags)
     uint32_t *pt = (uint32_t *)(pd[pdi] & ~0xFFFu);
     if (!(pt[pti] & PAGE_PRESENT)) return;
 
-    uint32_t phys = pt[pti] & ~0xFFFu;
-    pt[pti] = phys | (flags & 0xFFFu) | PAGE_PRESENT;
+    uint32_t phys   = pt[pti] & ~0xFFFu;
+    uint32_t shared = pt[pti] & VMM_PTE_SHARED;
+    /* Someone else holds this frame too (the page cache, or the other side of
+     * a fork): writing it in place would change their copy.  Leave it
+     * read-only and let the first write take a private one. */
+    if ((flags & PAGE_WRITABLE) && !shared && pmm_ref_count(phys) > 1)
+        flags = (flags & ~PAGE_WRITABLE) | VMM_PTE_COW;
+    pt[pti] = phys | shared | (flags & 0xFFFu) | PAGE_PRESENT;
     __asm__ volatile("invlpg (%0)" :: "r"(virt) : "memory");
+}
+
+uint32_t vmm_get_frame(uint32_t *pd, uint32_t virt)
+{
+    uint32_t pde = pd[virt >> 22];
+    if (!(pde & PAGE_PRESENT) || (pde & PAGE_LARGE))
+        return 0;
+    uint32_t pte = ((uint32_t *)(pde & ~0xFFFu))[(virt >> 12) & 0x3FFu];
+    return (pte & PAGE_PRESENT) ? (pte & ~0xFFFu) : 0;
 }
 
 void vmm_unmap_page(uint32_t *pd, uint32_t virt)
@@ -219,7 +234,11 @@ uint32_t *vmm_clone_pd_cow(uint32_t *parent_pd)
 
             uint32_t frame = pte & ~0xFFFu;
 
-            if (pte & PAGE_USER) {
+            if (pte & VMM_PTE_SHARED) {
+                /* Shared memory stays shared; the child just holds a ref. */
+                pmm_inc_ref(frame);
+                child_pt[pti] = pte;
+            } else if (pte & PAGE_USER) {
                 /* COW: parent + child share one frame, both read-only. */
                 pmm_inc_ref(frame);
                 uint32_t cow_pte = (pte & ~PAGE_WRITABLE) | VMM_PTE_COW;

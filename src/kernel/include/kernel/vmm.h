@@ -7,6 +7,20 @@
 #define VMM_FLAG_WRITABLE  0x2u   /* page is writable             */
 #define VMM_FLAG_USER      0x4u   /* accessible from ring 3       */
 
+/* User address space: above the 256 MiB kernel identity window, up to the top
+ * of the ring-3 stack (USER_STACK_PAGES mapped pages, growing down). */
+#define USER_SPACE_BASE   0x10000000u
+#define USER_STACK_TOP    0xBFFF0000u
+#define USER_STACK_PAGES  8u
+
+/* True if [addr, addr+len) lies wholly in user space (no wrap).  Every syscall
+ * that edits mappings at a caller-supplied address must check this first. */
+static inline int vmm_user_range_ok(uint32_t addr, uint32_t len)
+{
+    return addr >= USER_SPACE_BASE && addr <= USER_STACK_TOP &&
+           len <= USER_STACK_TOP - addr;
+}
+
 /*
  * vmm_create_pd – allocate a fresh 4 KiB-aligned page directory.
  *
@@ -44,8 +58,14 @@ void vmm_unmap_page(uint32_t *pd, uint32_t virt);
 void vmm_unmap_and_free(uint32_t *pd, uint32_t virt);
 
 /*
+ * vmm_get_frame – physical frame mapped at user address `virt`, or 0 if none.
+ */
+uint32_t vmm_get_frame(uint32_t *pd, uint32_t virt);
+
+/*
  * vmm_protect_page – rewrite the permission bits of an existing mapping,
- * keeping its physical frame (backs mprotect()).  No-op if unmapped.
+ * keeping its physical frame (backs mprotect()).  No-op if unmapped.  Making a
+ * frame writable while others hold it (page cache, fork) arms COW instead.
  */
 void vmm_protect_page(uint32_t *pd, uint32_t virt, uint32_t flags);
 
@@ -62,6 +82,11 @@ void vmm_switch(uint32_t *pd);
  * read-only-protection fault from a COW fault by checking this bit. */
 #define VMM_PTE_COW   0x200u
 
+/* Second software PTE bit: the page is deliberately shared memory (a mapped
+ * surface).  fork() leaves it writable and shared instead of making it COW --
+ * a COW copy would silently detach the app from what the compositor reads. */
+#define VMM_PTE_SHARED 0x400u
+
 /*
  * vmm_clone_pd_cow – clone a page directory using copy-on-write.
  *
@@ -71,7 +96,8 @@ void vmm_switch(uint32_t *pd);
  *   - for each present PTE in the parent's PT:
  *       - bumps the frame's refcount via pmm_inc_ref
  *       - clears PAGE_WRITABLE and sets VMM_PTE_COW in BOTH parent and
- *         child PTEs (so a write from either task takes a #PF)
+ *         child PTEs (so a write from either task takes a #PF); a
+ *         VMM_PTE_SHARED page is left as it is, shared by both
  *       - mirrors the resulting PTE into the child's PT
  *
  * If the parent PD is currently loaded in CR3, the TLB is flushed so the
