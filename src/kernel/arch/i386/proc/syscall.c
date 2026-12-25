@@ -58,6 +58,8 @@
 #include <kernel/net_lwip.h>
 #include <kernel/socket.h>
 #include <kernel/wget.h>
+#include <kernel/pty.h>
+#include <kernel/devfs.h>
 #include <makar_abi.h>
 #include <kernel/timer.h>
 #include <kernel/rtc.h>
@@ -79,11 +81,17 @@ static const uint32_t s_vga_palette[16] = {
     0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF,
 };
 
-static int stdin_pipe_getchar(task_t *t)
+/* One key from the calling task's fd 0, whatever it is.  -1 at end of input. */
+static int stdin_getkey(int nonblock)
 {
+    task_t *t = task_current();
     fd_entry_t *e = fd_get(t ? t->fd_table : NULL, 0);
-    if (!e || e->kind != FD_KIND_PIPE)
-        return -2;
+    if (e && e->kind == FD_KIND_PTY)
+        return tty_getkey(e, nonblock);
+    if (!e || e->kind != FD_KIND_PIPE) {
+        unsigned char k = nonblock ? keyboard_poll() : keyboard_getchar();
+        return k || !nonblock ? k : -11;
+    }
     if (e->pipe_is_writer || !e->pipe)
         return -1;
 
@@ -96,7 +104,7 @@ static int stdin_pipe_getchar(task_t *t)
         }
         if (r->refcount_w == 0)
             return -1;
-        if (e->flags & FD_FLAG_NONBLOCK)
+        if (nonblock || (e->flags & FD_FLAG_NONBLOCK))
             return -11;
         task_yield();
     }
@@ -116,8 +124,8 @@ static fd_entry_t *ansi_bridge_fd(void)
     task_t *cur = task_current();
     if (!cur) return NULL;
     /* Bridge cell-API output to ANSI whenever stdout is a pipe we're writing to
-     * -- i.e. the task runs inside the GUI terminal (mxterm) or its output is
-     * piped.  A real text-console app has fd 1 = FD_KIND_VGA (never a pipe), so
+     * or a pty -- i.e. the task runs inside the GUI terminal (mxterm) or an SSH
+     * session, or its output is piped.  A real text-console app has fd 1 = FD_KIND_VGA (never a pipe), so
      * it is naturally excluded and keeps the direct VT path.
      *
      * We must NOT additionally gate on "the task has no VT slot": GUI-terminal
@@ -125,11 +133,14 @@ static fd_entry_t *ansi_bridge_fd(void)
      * suppressed the bridge and their frames vanished into the hidden VT instead
      * of reaching the window (clock/maktop/etc. showed nothing in mxterm). */
     fd_entry_t *e = fd_get(cur->fd_table, 1);
-    if (e && e->kind == FD_KIND_PIPE && e->pipe_is_writer && e->pipe) return e;
-    return NULL;
+    return e && fd_is_remote_terminal(e) ? e : NULL;
 }
 static void ansi_pipe_write(fd_entry_t *e, const char *s, uint32_t n)
 {
+    if (e->kind == FD_KIND_PTY) {
+        (void)tty_write(e, s, n);
+        return;
+    }
     pipe_ring_t *r = e->pipe;
     uint32_t w = 0; uint32_t spins = 0;
     while (w < n) {
@@ -167,12 +178,18 @@ static int ansi_cup(char *b, unsigned row, unsigned col)
  * client over a pipe).  This file provides the implementation; it deliberately
  * knows nothing about who calls it.
  * ------------------------------------------------------------------------- */
+int fd_is_remote_terminal(const fd_entry_t *e)
+{
+    return (e->kind == FD_KIND_PIPE && e->pipe_is_writer && e->pipe) ||
+           (e->kind == FD_KIND_PTY && !e->pty_is_master);
+}
+
 long kfd_stdout_write(const char *buf, unsigned int len)
 {
     task_t     *cur = task_current();
     fd_entry_t *e   = fd_get(cur ? cur->fd_table : NULL, 1);
     if (!e) return -1;
-    if (e->kind == FD_KIND_PIPE && e->pipe_is_writer && e->pipe) {
+    if (fd_is_remote_terminal(e)) {
         ansi_pipe_write(e, buf, len);
         return (long)len;
     }
@@ -196,28 +213,12 @@ int kfd_stdout_is_pipe(void)
 {
     task_t     *cur = task_current();
     fd_entry_t *e   = fd_get(cur ? cur->fd_table : NULL, 1);
-    return (e && e->kind == FD_KIND_PIPE && e->pipe_is_writer && e->pipe) ? 1 : 0;
+    return e && fd_is_remote_terminal(e);
 }
 
 int kfd_stdin_getbyte(void)
 {
-    task_t     *cur = task_current();
-    fd_entry_t *e   = fd_get(cur ? cur->fd_table : NULL, 0);
-    if (e && e->kind == FD_KIND_PIPE && !e->pipe_is_writer && e->pipe) {
-        pipe_ring_t *r = e->pipe;
-        for (;;) {
-            if (r->head != r->tail) {
-                unsigned char b = r->buf[r->tail % PIPE_RING_CAP];
-                r->tail++;
-                return (int)b;
-            }
-            if (r->refcount_w == 0) return -1;   /* writer (mxterm) gone */
-            task_yield();
-        }
-    }
-    /* Real text VT (or no fd 0): raw single key, so arrows/Esc/Enter arrive
-     * un-line-buffered -- exactly what the wizard's getkey() expects. */
-    return (int)(unsigned char)keyboard_getchar();
+    return stdin_getkey(0);
 }
 
 void kfd_term_size(unsigned int *cols, unsigned int *rows)
@@ -225,8 +226,8 @@ void kfd_term_size(unsigned int *cols, unsigned int *rows)
     unsigned int c = 80, rw = 25;
     task_t     *cur = task_current();
     fd_entry_t *e   = fd_get(cur ? cur->fd_table : NULL, 1);
-    if (e && e->kind == FD_KIND_PIPE && e->pipe && e->pipe->cols && e->pipe->rows) {
-        c = e->pipe->cols; rw = e->pipe->rows;
+    if (e && tty_winsize(e, &c, &rw)) {
+        /* the terminal emulator said */
     } else if (vesa_tty_is_ready()) {
         c = vesa_tty_get_cols(); rw = vesa_tty_usable_rows();
     }
@@ -325,7 +326,7 @@ static long syscall_fd_write(int fd, const char *buf, uint32_t len)
     fd_entry_t *e   = fd_get(cur ? cur->fd_table : NULL, fd);
     if (!e) return -9;   /* -EBADF */
 
-    if (e->kind == FD_KIND_VGA) {
+    if (e->kind == FD_KIND_VGA || e->kind == FD_KIND_KEYBOARD) {
         if (!ktest_muted)
             for (uint32_t i = 0; i < len; i++) t_putchar(buf[i]);
         return (long)len;
@@ -394,8 +395,10 @@ static long syscall_fd_write(int fd, const char *buf, uint32_t len)
         return (long)written;
     } else if (e->kind == FD_KIND_SOCKET) {
         return ksock_send(e->sock_id, buf, len);
+    } else if (e->kind == FD_KIND_PTY) {
+        return tty_write(e, buf, len);
     }
-    return -1;   /* KEYBOARD etc: not writable */
+    return -1;   /* directories */
 }
 
 /* Read up to `n` bytes from a regular file fd at byte offset `off` into `dst`
@@ -778,7 +781,11 @@ static void syscall_run(registers_t *regs)
         fd_entry_t *e   = fd_get(cur ? cur->fd_table : NULL, fd);
         if (!e) { regs->eax = (uint32_t)-9; break; }   /* -EBADF */
 
-        if (e->kind == FD_KIND_KEYBOARD) {
+        if (e->kind == FD_KIND_PTY || e->kind == FD_KIND_VGA ||
+            e->kind == FD_KIND_VGA_SERIAL ||
+            (e->kind == FD_KIND_KEYBOARD && !tty_uses_readline(e))) {
+            regs->eax = (uint32_t)tty_read(e, buf, len);
+        } else if (e->kind == FD_KIND_KEYBOARD) {
             /* Non-blocking path (O_NONBLOCK on stdin): poll once and
              * either deliver a single raw byte or return -EAGAIN.  No
              * line buffering / echo / editing; callers asking for raw
@@ -1051,19 +1058,6 @@ static void syscall_run(registers_t *regs)
     case SYS_CAD_PENDING:
         regs->eax = (uint32_t)kb_take_cad_pending();
         break;
-
-    /* SYS_PTY_WINSIZE(1272): a GUI terminal publishes its grid size onto a pipe
-     * so the piped child's SYS_TERM_SIZE reports it.  EBX=fd, ECX=(cols<<16)|rows. */
-    case SYS_PTY_WINSIZE: {
-        task_t *cur = task_current();
-        fd_entry_t *e = fd_get(cur ? cur->fd_table : NULL, (int)regs->ebx);
-        if (e && e->kind == FD_KIND_PIPE && e->pipe) {
-            e->pipe->cols = (uint16_t)(regs->ecx >> 16);
-            e->pipe->rows = (uint16_t)(regs->ecx & 0xFFFF);
-            regs->eax = 0;
-        } else regs->eax = (uint32_t)-1;
-        break;
-    }
 
     case SYS_GUI_CLOSE: {
         vtty_switch_root_text();
@@ -1406,9 +1400,17 @@ static void syscall_run(registers_t *regs)
         if (dev_node >= 0) {
             fd_entry_t *de = cur->fd_table->slots[fd];
             memset(de, 0, sizeof(*de));
-            de->kind     = FD_KIND_BLOCKDEV;
-            de->size     = dev_sz;
-            de->dev_node = dev_node;
+            int rc = devfs_open_tty(dev_node, de, !(flags & O_NOCTTY));
+            if (rc == 1) {                      /* not a terminal */
+                de->kind     = FD_KIND_BLOCKDEV;
+                de->size     = dev_sz;
+                de->dev_node = dev_node;
+            } else if (rc < 0) {
+                regs->eax = (uint32_t)rc;
+                break;
+            }
+            de->flags = flags & FD_FLAG_NONBLOCK;
+            cur->fd_table->cloexec[fd] = (flags & O_CLOEXEC) ? 1 : 0;
             regs->eax = (uint32_t)fd;
             break;
         }
@@ -1788,9 +1790,12 @@ static void syscall_run(registers_t *regs)
         regs->eax = (uint32_t)(t ? t->pid : 1);
         break;
     }
-    case SYS_IOCTL:                   /* isatty() probes this; report not-a-tty */
-        regs->eax = (uint32_t)(-25);  /* -ENOTTY */
+    case SYS_IOCTL: {
+        fd_entry_t *e = fd_get(task_current()->fd_table, (int)regs->ebx);
+        regs->eax = e ? (uint32_t)tty_ioctl(e, regs->ecx, regs->edx)
+                      : (uint32_t)-9;                 /* -EBADF */
         break;
+    }
     case SYS_FUTEX:                   /* single-threaded: locks never contend */
         regs->eax = 0;
         break;
@@ -1983,14 +1988,12 @@ static void syscall_run(registers_t *regs)
     }
 
     /* ------------------------------------------------------------------
-     * SYS_GETKEY(1200): raw single-char keyboard read - no echo, no
-     * line-buffering.  Returns raw char value including arrow sentinels
-     * (0x80-0x83) as unsigned bytes in EAX.
+     * SYS_GETKEY(1200): one key from fd 0 - no echo, no line-buffering.
+     * Returns a byte, with KEY_* values for special keys; -1 at end of input.
+     * EBX = 1: return -EAGAIN rather than wait.
      * ------------------------------------------------------------------ */
     case SYS_GETKEY: {
-        int pc = stdin_pipe_getchar(task_current());
-        regs->eax = (pc != -2) ? (uint32_t)(int32_t)pc
-                               : (uint32_t)(uint8_t)keyboard_getchar();
+        regs->eax = (uint32_t)stdin_getkey(regs->ebx == 1);
         break;
     }
 
@@ -2151,8 +2154,9 @@ static void syscall_run(registers_t *regs)
     case SYS_TERM_SIZE: {
         /* GUI terminal child: report the terminal's published pty size. */
         { fd_entry_t *abr = ansi_bridge_fd();
-          if (abr && abr->pipe->cols && abr->pipe->rows) {
-              regs->eax = ((uint32_t)abr->pipe->cols << 16) | abr->pipe->rows;
+          unsigned int c, r;
+          if (abr && tty_winsize(abr, &c, &r)) {
+              regs->eax = (c << 16) | r;
               break;
           } }
         /* Report the *drawable* area (vesa_tty_usable_rows), which excludes

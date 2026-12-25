@@ -156,7 +156,7 @@ static void set_focus(int i)
 }
 static void refocus(void){ set_focus(z_topmost()); }
 
-/* Keyboard delivery mode.  The server reads keys with sys_read(0): cooked bytes
+/* Keyboard delivery mode.  The server reads keys with sys_getkey_nb(): cooked bytes
  * (0) normally, raw set-1 scancodes (2) while a MX_F_RAWKEYS client (doom) holds
  * focus -- the kernel keeps the mode per focused-task slot, so this is just the
  * server telling the kernel which stream it wants.  Tracked so we only issue the
@@ -1594,7 +1594,7 @@ static void do_login(const char *prefill_user)
             prev_left=left; dirty=1;
         }
         int mdown=prev_left, key=-1;
-        { unsigned char b; if(sys_read(0,&b,1)==1){ key=b; dirty=1; } }
+        { int b=sys_getkey_nb(); if(b>=0){ key=b; dirty=1; } }
         if(!dirty){ sys_yield(); continue; }
 
         gfx_fill(&scr,0,0,(int)FBW,(int)FBH,COL_DESK);
@@ -1653,7 +1653,7 @@ static int show_power_menu(int cx, int cy)
             prev_left=left; dirty=1;
         }
         int mdown=prev_left, key=-1;
-        { unsigned char b; if(sys_read(0,&b,1)==1){ key=b; dirty=1; } }
+        { int b=sys_getkey_nb(); if(b>=0){ key=b; dirty=1; } }
         if(key==27) return PWR_CANCEL;                 /* Esc */
         if(!dirty){ sys_yield(); continue; }
 
@@ -1697,7 +1697,7 @@ static void show_passwd_dialog(int cx, int cy)
             prev_left=left; dirty=1;
         }
         int mdown=prev_left, key=-1;
-        { unsigned char b; if(sys_read(0,&b,1)==1){ key=b; dirty=1; } }
+        { int b=sys_getkey_nb(); if(b>=0){ key=b; dirty=1; } }
         if(key==27) return;                                /* Esc cancels */
         if(!dirty){ sys_yield(); continue; }
 
@@ -1756,7 +1756,6 @@ int main(int argc, char **argv, char **envp)
     scr.px=bb; scr.w=(int)FBW; scr.h=(int)FBH;
 
     server_pid=sys_getpid();
-    sys_fcntl(0,F_SETFL,O_NONBLOCK);
     int saved_status=sys_statusbar_enabled();
     sys_statusbar_set(0);
     sys_signal(SIGINT,SIG_IGN);
@@ -1816,7 +1815,7 @@ int main(int argc, char **argv, char **envp)
         /* A key only changes the screen via the focused client's repaint (which
          * damages its own window); the WM chrome doesn't render keys, so this
          * doesn't dirty the scene by itself. */
-        { unsigned char b; if (sys_read(0,&b,1)==1){ frame_key=b; } }
+        { int b=sys_getkey_nb(); if (b>=0) frame_key=b; }
         int cmoved = (cx!=cur_sx || cy!=cur_sy);  /* cursor moved this frame? */
 
         /* ---- window-management click handling ---- */
@@ -2045,7 +2044,6 @@ int main(int argc, char **argv, char **envp)
         sys_kill(W[i].client,SIGKILL); int st; sys_wait4(W[i].client,&st,WNOHANG);
         win_free(i);
     }
-    sys_fcntl(0,F_SETFL,0);
     sys_statusbar_set(saved_status);
     /* Power actions (clients already torn down above): shut down / reboot are
      * noreturn on success; fall through to the session exit if they fail. */

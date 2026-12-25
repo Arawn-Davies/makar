@@ -42,7 +42,7 @@ It does not currently support:
 - listening sockets
 - a supported in-place JIT (`tcc -run`-style) execution model — TCC compiles to
   files and `exec`s them instead
-- a termios-compatible terminal interface
+- stopping and resuming jobs (Ctrl-Z)
 
 ## Process Model
 
@@ -164,7 +164,7 @@ Linux-compatible substrate. Makar now provides:
 - `writev` (musl's buffered stdio writes through it)
 - `exit_group`
 - `set_tid_address`
-- `ioctl` returning `-ENOTTY`
+- `ioctl` for terminals (`isatty`)
 - `/bin/sh`, for `system()` and `popen()`
 - `futex` stub for the current single-threaded bring-up assumption
 
@@ -223,10 +223,29 @@ Known shell deviations:
 
 ## Terminal Model
 
-Makar does not have a POSIX `termios` layer. Programs use Makar-specific
-syscalls for terminal size, cursor position, drawing, raw keyboard mode, and
-caret style. Virtual terminals and app tabs are managed through Makar VT
-extensions and `makmux`.
+`proc/pty.c` provides Linux-style terminals:
+
+- `tcgetattr`/`tcsetattr` on the consoles and on ptys: line and raw mode, echo,
+  `VMIN`/`VTIME`, erase, kill-line, erase-word, end-of-file and signal characters
+- up to 16 ptys through `/dev/ptmx` and `/dev/pts/N`, so `openpty` and
+  `forkpty` work; `/dev/tty` is the caller's own terminal
+- window sizes, with `SIGWINCH` when a pty's size changes
+- a controlling session and foreground process group per pty: Ctrl-C goes to the
+  group, closing the master sends `SIGHUP` to the session
+
+Differences from Linux:
+
+- typed characters are echoed when a program reads them, not as they arrive
+- Ctrl-S/Ctrl-Q don't pause output, and Ctrl-Z sends `SIGTSTP` but nothing stops
+- background jobs may read the terminal
+- on a text console, Ctrl-C goes to the program that has the keyboard, not to
+  a process group
+
+A program's special keys arrive as escape sequences (`ESC [ A`). Makar's own
+programs use `SYS_GETKEY`, which returns one `KEY_*` value per key on any
+terminal and ignores its mode. The cell calls (`SYS_PUTCH_AT` and friends) are
+turned into escape sequences on a pty. Virtual terminals and app tabs are
+managed through Makar VT extensions and `makmux`.
 
 The `tty` command prints Linux-shaped names:
 
@@ -243,7 +262,7 @@ When porting a small C program:
 3. Avoid file-backed mmap and `mprotect`.
 4. Use `/tmp` for scratch writes during live boots.
 5. Expect all local time to be UTC.
-6. Avoid termios; use Makar terminal syscalls or simple stdio.
+6. Expect a VT100-like terminal; there is no terminfo database.
 7. Prefer `/apps/sh.elf` if the program shells out through `system`.
 8. Check both return values and `errno`; errno coverage is improving but not
    universal.

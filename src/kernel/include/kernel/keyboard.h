@@ -19,6 +19,10 @@ unsigned char keyboard_poll(void);
 /* True if keyboard_poll() would return a key to the calling task. */
 int keyboard_has_input(void);
 
+/* What a loop waiting on keyboard_poll() must call between tries: blinks the
+ * caret, finishes VT switches and serves Ctrl-Alt-Del. */
+void keyboard_idle(void);
+
 /* Atomically test-and-clear the pending Ctrl-Alt-Del flag (1 if it was set).
  * Backs SYS_CAD_PENDING so the GUI server can open its power menu instantly. */
 int kb_take_cad_pending(void);

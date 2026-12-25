@@ -69,7 +69,7 @@ without a detailed errno. Check the wrapper before assuming Linux parity.
 | 42 | `SYS_PIPE` | `int pipefd[2]` | creates read/write fds |
 | 45 | `SYS_BRK` | `addr` | query/grow heap break (demand-paged) |
 | 48 | `SYS_SIGNAL` | `signo, handler` | simple signal handler install |
-| 54 | `SYS_IOCTL` | `fd, request, ...` | compatibility stub, returns `-ENOTTY` |
+| 54 | `SYS_IOCTL` | `fd, request, arg` | terminal control (`proc/pty.c`): `TCGETS`/`TCSETS*`, `TIOC[GS]WINSZ`, `TIOC[GS]PGRP`, `TIOCSCTTY`, `TIOCNOTTY`, `TIOCGSID`, `TIOCGPTN`, `TIOCSPTLCK`, `TCFLSH`, `FIONREAD`; `FIONBIO` on any descriptor. `-ENOTTY` if the descriptor is no terminal |
 | 55 | `SYS_FCNTL` | `fd, cmd, arg` | `F_GETFL`, `F_SETFL`, `F_DUPFD`, `F_DUPFD_CLOEXEC`, `F_GETFD`, `F_SETFD` |
 | 63 | `SYS_DUP2` | `oldfd, newfd` | duplicate onto requested fd |
 | 64 | `SYS_GETPPID` | none | parent pid |
@@ -137,7 +137,8 @@ explain the design intent.
 
 ### Terminal and Framebuffer
 
-These support text-mode and framebuffer apps without a termios layer:
+These support text-mode and framebuffer apps that draw cells rather than write
+escape sequences:
 
 - put a character/cell at a position
 - move the cursor
@@ -266,7 +267,6 @@ than user/credential based.
 | 1266 `SYS_LOGIN` | `user, pass` | `shadow_verify` + set session user; `0` ok, `-1` bad creds |
 | 1270 `SYS_PASSWD` | `old, new` | change the current session user's password (`shadow_verify` old + `shadow_set_password` new); `0` ok, `-2` wrong current password, `-1` otherwise (bad args / read-only live rootfs) |
 | 1271 `SYS_CAD_PENDING` | — | test-and-clear the Ctrl-Alt-Del flag; `1` if it was pressed. The GUI server polls it each frame to open its power menu |
-| 1272 `SYS_PTY_WINSIZE` | `fd, (cols<<16)\|rows` | publish a pty window size onto a pipe fd so a piped child's `SYS_TERM_SIZE` reports it (GUI terminal → shell); `0` ok, `-1` if not a pipe |
 | 1273 `SYS_INSTALL_EXEC` | `cmd, ptr` | stepped headless installer for the GUI front-end (`mxinstall.elf`). `cmd`: `0` begin(`install_params_t*`), `1` step(`install_progress_t*`, copies one file), `2` finish(`install_params_t*`), `3` list-drives(`install_drive_t[4]`). Returns the engine result (see `kernel/installer.h`). Runs preemptibly so the compositor stays live during the copy |
 | 1285 `SYS_SETTIME` | `(year<<16)\|(mon<<8)\|day, (hour<<16)\|(min<<8)\|sec` | set the wall clock by writing the CMOS RTC (`rtc_write`). Fields are range-checked (year 1970–2099, mon 1–12, day 1–31, hour ≤ 23, min/sec ≤ 59); `0` ok, `-1` on any bad field (the RTC is left untouched). Because `SYS_GETTIMEOFDAY`/`SYS_CLOCK_GETTIME` read the RTC live, the new time takes effect immediately. Backs **Settings → Date & Time** |
 | 1286 `SYS_NET_CONFIG` | `const net_cfg_t *` | apply a network configuration (`net_lwip_config`): `dhcp != 0` (re)starts DHCP and ignores the address fields; otherwise the four dotted-quad octet arrays set a static IPv4 address + netmask + gateway + DNS server on the live lwIP netif. `0` ok, `-1` if the stack isn't ready or the pointer is null. `net_cfg_t` is defined in `makar_abi.h`. Backs **Settings → Network** |
@@ -305,12 +305,15 @@ character nodes under `/dev`:
 |---|---|---|
 | `/dev/tty0` | `VTTY_ROOT_SLOT` | the root console (mak.sh0), hidden from the tab strip |
 | `/dev/tty1` … `/dev/tty9` | 0 … 8 | the nine makmux VT slots (slot == ttyN − 1) |
+| `/dev/tty` | — | the caller's own terminal, whichever that is |
+| `/dev/ptmx` | — | each open makes a new pty and returns its master |
+| `/dev/pts/N` | — | the other end of pty N, while it is open |
 | `/dev/null` | — | the bit bucket: writes discarded, reads EOF |
 | `/dev/zero` | — | reads as zeros, writes discarded |
 | `/dev/random`, `/dev/urandom` | — | random bytes, same source as `getrandom`; writes add entropy |
 | `/dev/mouse` | — | read-only text snapshot of the pointer input chain |
 
-These nodes are **always present** (independent of makmux). They are character
+The `ttyN` nodes are **always present** (independent of makmux). They are character
 sinks, not block devices: reads return EOF, and a write streams into that
 slot's backing grid (`vtty_write`), painting the framebuffer if the VT is
 focused — e.g. `echo hi > /dev/tty2`. No new syscall: writes ride the existing
@@ -367,7 +370,6 @@ These exist for hosted libc startup, especially static musl:
 
 | Syscall | Behavior |
 |---|---|
-| `ioctl` | returns `-ENOTTY` |
 | `rt_sigprocmask` | returns success |
 | `futex` | returns success under the current single-threaded assumption |
 | `set_tid_address` | returns pid |

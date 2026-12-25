@@ -501,10 +501,33 @@ static inline void sys_yield(void)
     syscall1(SYS_YIELD, 0);
 }
 
-/* Raw single-char keyboard read; returns unsigned byte (0x80-0x83 = arrows). */
+/* Wait for one key from fd 0, unechoed.  Returns a byte (KEY_* for arrows etc.), or
+ * a negative value once the terminal or pipe has closed. */
 static inline int sys_getkey(void)
 {
     return (int)syscall1(SYS_GETKEY, 0);
+}
+
+/* As sys_getkey(), but negative if no key is waiting. */
+static inline int sys_getkey_nb(void)
+{
+    return (int)syscall1(SYS_GETKEY, 1);
+}
+
+/* Terminal control; requests and structures are in makar_abi.h. */
+static inline int sys_ioctl(int fd, unsigned int req, long arg)
+{
+    return (int)syscall3(SYS_IOCTL, (long)fd, (long)req, arg);
+}
+
+static inline int sys_setsid(void)
+{
+    return (int)syscall1(SYS_SETSID, 0);
+}
+
+static inline int sys_setpgid(int pid, int pgid)
+{
+    return (int)syscall2(SYS_SETPGID, (long)pid, (long)pgid);
 }
 
 /* POSIX-style fcntl.  Currently supported: F_GETFL (cmd=3) returns the
@@ -752,13 +775,6 @@ static inline int sys_passwd(const char *oldp, const char *newp)
 static inline int sys_cad_pending(void)
 {
     return (int)syscall1(SYS_CAD_PENDING, 0);
-}
-/* Publish a pty window size onto a pipe fd so a piped child's SYS_TERM_SIZE
- * reports it (GUI terminal -> shell).  0 ok, -1 if fd isn't a pipe. */
-static inline int sys_pty_winsize(int fd, int cols, int rows)
-{
-    return (int)syscall2(SYS_PTY_WINSIZE, fd,
-                         ((long)(cols & 0xFFFF) << 16) | (rows & 0xFFFF));
 }
 static inline int sys_gui_close(void)
 {

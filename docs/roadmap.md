@@ -56,15 +56,13 @@ Work items:
 
 ### 2. Improve terminal compatibility
 
-Makar currently exposes terminal behavior through Makar-specific syscalls.
-That is fine for native apps but limits portable programs.
+Termios and ptys are in place ([POSIX compatibility](posix.md)).
 
 Possible steps:
 
-- minimal `isatty` behavior beyond `ioctl -> -ENOTTY` if needed
-- termios-shaped stubs for programs that only probe and continue
-- better `/dev/tty*` semantics
-- clearer foreground/background ownership for shell jobs
+- a stopped state for tasks, so Ctrl-Z works
+- foreground and background process groups in the shell
+- a terminfo entry for the console and `mxterm`
 
 Full POSIX job control remains a long-term project.
 

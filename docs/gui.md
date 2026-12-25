@@ -258,19 +258,18 @@ copies both with the rest of `/usr`.
 The existing TUI apps (`maktop`, `vix`, `cfdisk`, the `install` flow, …) don't
 write bytes; they call the kernel **cell API** (`SYS_PUTCH_AT`, `SYS_SET_CURSOR`,
 `SYS_TTY_CLEAR`, `SYS_TERM_SIZE`) which targets a per-task VT backing grid. A
-process forked by `mxterm` has **no live VT slot** and its stdout is a pipe, so
+process forked by `mxterm` has **no live VT slot** and its stdout is a pty, so
 those calls would have nowhere to land.
 
-The kernel bridges them: when a cell-API call comes from a task with
-`vtty_buf_current() == NULL` **and** fd 1 is a pipe, it is translated to the
+The kernel bridges them: when a cell-API call comes from a task whose fd 1 is a
+pty or a pipe, it is translated to the
 equivalent **ANSI escape** written to fd 1 — `SYS_PUTCH_AT` → `CUP`+`SGR`+chars
 (coalescing same-row runs, VGA→ANSI colour remap), `SYS_SET_CURSOR` → `CUP`,
 `SYS_TTY_CLEAR` → `SGR`+`ED`+home — which `mxterm`'s vt100 core then renders.
-`SYS_TERM_SIZE` reports the terminal's published size: `mxterm` calls
-`SYS_PTY_WINSIZE` to stamp its grid dimensions onto the child's pipe. Grand-
-children inherit the piped fd 1, so a TUI app launched from the shell in the
-window works unchanged. The real text-VT path (non-NULL `vtty_buf_current()`) is
-untouched, so console/Alt-Fn VTs behave exactly as before.
+`SYS_TERM_SIZE` reports the pty's window size, which `mxterm` sets with
+`TIOCSWINSZ`. Grandchildren inherit fd 1, so a TUI app launched from the shell in
+the window works unchanged. On a text VT, fd 1 is the console and the calls draw
+directly.
 
 ## makx protocol (`makx.h` / `makx.c`)
 
@@ -407,8 +406,8 @@ reserved window's surface.
 
 Clients (each an independent process, `src/userspace/mx*.c`):
 
-- **mxterm** hosts `sh.elf` over pipes, forwarding the keys the server delivers
-  to the shell's stdin. Ctrl-C / Ctrl-D there only closes that terminal —
+- **mxterm** hosts `sh.elf` on a pty, typing the keys the server delivers
+  into it. Ctrl-C / Ctrl-D there only closes that terminal —
   `mak.sh0` is never in the blast radius. It is a **real ANSI/VT100+ terminal
   emulator**: the child's byte stream runs through the reusable `vt100.c` core
   (see below), so colour (SGR), cursor addressing (CUP/ED/EL), scroll regions,

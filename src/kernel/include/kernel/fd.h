@@ -42,6 +42,7 @@ typedef enum {
     FD_KIND_SOCKET     = 8,   /* TCP socket (kernel/socket.h); read/write/  */
                               /* close route to ksock_recv/_send/_close     */
     FD_KIND_DIR        = 9,   /* directory: path + pos (next entry)        */
+    FD_KIND_PTY        = 10,  /* one end of a pseudo-terminal (kernel/pty.h) */
 } fd_kind_t;
 
 /* Pipe ring shared by a reader fd + writer fd.  Allocated by SYS_PIPE;
@@ -55,9 +56,6 @@ typedef struct pipe_ring {
     uint32_t tail;       /* read cursor (consumer)                    */
     int      refcount_r; /* live reader fds pointing at this ring     */
     int      refcount_w; /* live writer fds pointing at this ring     */
-    uint16_t cols, rows; /* pty window size (SYS_PTY_WINSIZE); 0 = unset.
-                          * A GUI terminal (mxterm) publishes its grid size here
-                          * so its piped child's SYS_TERM_SIZE reports it. */
 } pipe_ring_t;
 
 /* Per-fd flag bits, mirrored from Linux fcntl O_NONBLOCK.  Stored in
@@ -66,7 +64,7 @@ typedef struct pipe_ring {
  * keyboard ring is empty. */
 #define FD_FLAG_NONBLOCK  0x800u
 
-typedef struct {
+typedef struct fd_entry {
     fd_kind_t kind;
     int       refs;     /* references beyond the first; 0 = sole owner */
     /* file-kind state (zero/NULL for other kinds) */
@@ -89,6 +87,8 @@ typedef struct {
      * which side this fd is on (drives refcount bumps + EOF semantics). */
     pipe_ring_t *pipe;
     uint8_t      pipe_is_writer;
+    uint8_t      pty_is_master;
+    int          pty;            /* FD_KIND_PTY: index */
 } fd_entry_t;
 
 typedef struct fd_table {
@@ -159,7 +159,7 @@ int fd_sync(fd_entry_t *e);
 void fd_close_on_exec(fd_table_t *tbl);
 
 /* A task was killed from the scheduler, where nothing may block.  Drop its pipe
- * ends now so the other side sees EOF; the rest waits for fd_table_destroy. */
+ * and pty ends now so the other side sees EOF; the rest waits for fd_table_destroy. */
 void fd_table_hangup(fd_table_t *tbl);
 
 /* ------------------------------------------------------------------------
@@ -173,6 +173,10 @@ void fd_table_hangup(fd_table_t *tbl);
  * on any particular consumer.
  * ------------------------------------------------------------------------ */
 
+/* True if output on `e` goes to a terminal emulator that understands escape
+ * sequences rather than to a text VT: a pty slave, or a pipe. */
+int fd_is_remote_terminal(const fd_entry_t *e);
+
 /* Write to fd 1.  Returns bytes written, or -1 if it has no usable stdout. */
 long kfd_stdout_write(const char *buf, unsigned int len);
 
@@ -180,7 +184,7 @@ long kfd_stdout_write(const char *buf, unsigned int len);
  * else keyboard_getchar().  Returns 0-255, or -1 on EOF. */
 int kfd_stdin_getbyte(void);
 
-/* Terminal size: the pty winsize when stdout is a pipe, else the VESA TTY
+/* Terminal size: the window size when stdout is a pty, else the VESA TTY
  * usable area, else 80x25. */
 void kfd_term_size(unsigned int *cols, unsigned int *rows);
 

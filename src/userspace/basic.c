@@ -706,9 +706,7 @@ static int load_and_run(const char *path)
      * stale input first (e.g. the Enter that launched us) so the wait
      * isn't satisfied instantly. */
     if (g_used_gfx && !g_break) {
-        sys_fcntl(0, F_SETFL, O_NONBLOCK);
-        char d; while (sys_read(0,&d,1)==1) { }
-        sys_fcntl(0, F_SETFL, 0);
+        while (sys_getkey_nb() >= 0) { }
         puts_("\n-- press a key --\n");
         sys_getkey();
     }
@@ -761,9 +759,7 @@ int main(int argc, char **argv)
          * *next* Ctrl-C, at the prompt, is what exits. */
         if (g_break) {
             g_break = 0;
-            sys_fcntl(0, F_SETFL, O_NONBLOCK);
-            char d; while (sys_read(0,&d,1)==1) { }
-            sys_fcntl(0, F_SETFL, 0);
+            while (sys_getkey_nb() >= 0) { }
             g_break = 0;
         }
         if (!g_err) puts_("READY.\n");

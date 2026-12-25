@@ -21,6 +21,7 @@
 #include <kernel/uaccess.h>
 #include <kernel/version.h>
 #include <kernel/vmm.h>
+#include <kernel/vtty.h>
 #include <kernel/vfs.h>
 #include <makar_abi.h>
 #include <string.h>
@@ -135,8 +136,45 @@ static long do_stat64(uint32_t upath, uint32_t out)
     return put_stat64(out, mode, si.size, abs);
 }
 
+/* The path `e` was opened by, as /proc/self/fd/N shows it.  0 if it has none. */
+static int fd_path(const fd_entry_t *e, char out[VFS_PATH_MAX])
+{
+    int tty = task_current()->tty;
+    int n;
+    switch (e->kind) {
+    case FD_KIND_FILE:
+    case FD_KIND_DIR:
+        strncpy(out, e->path, VFS_PATH_MAX - 1);
+        out[VFS_PATH_MAX - 1] = '\0';
+        return out[0] != '\0';
+    case FD_KIND_PTY:
+        if (e->pty_is_master) {
+            strcpy(out, "/dev/ptmx");
+            return 1;
+        }
+        strcpy(out, "/dev/pts/");
+        n = e->pty;
+        break;
+    case FD_KIND_KEYBOARD: case FD_KIND_VGA: case FD_KIND_VGA_SERIAL:
+        strcpy(out, "/dev/tty");
+        if (tty < 0)
+            return 1;
+        n = tty == VTTY_ROOT_SLOT ? 0 : tty + 1;
+        break;
+    default:
+        return 0;
+    }
+    char *p = out + strlen(out);
+    if (n >= 10)
+        *p++ = (char)('0' + n / 10);
+    *p++ = (char)('0' + n % 10);
+    *p = '\0';
+    return 1;
+}
+
 static long do_fstat64(int fd, uint32_t out)
 {
+    char path[VFS_PATH_MAX];
     fd_entry_t *e = get_fd(fd);
     if (!e)
         return -EBADF;
@@ -149,7 +187,8 @@ static long do_fstat64(int fd, uint32_t out)
         return put_stat64(out, devfs_node_is_char(e->dev_node) ? S_IFCHR | 0666u
                                                                : S_IFBLK | 0600u,
                           e->size, NULL);
-    default:             return put_stat64(out, S_IFCHR | 0620u, 0, NULL);
+    default:                                    /* terminals */
+        return put_stat64(out, S_IFCHR | 0620u, 0, fd_path(e, path) ? path : NULL);
     }
 }
 
@@ -604,9 +643,28 @@ static long do_access(uint32_t path)
     return vfs_stat((const char *)(uintptr_t)path, &si) == 0 ? 0 : -ENOENT;
 }
 
-static long do_readlink(uint32_t path)
+static long do_readlink(uint32_t upath, uint32_t out, uint32_t size)
 {
-    long r = do_access(path);
+    static const char self_fd[] = "/proc/self/fd/";     /* ttyname() reads these */
+    const char *path = (const char *)(uintptr_t)upath;
+    char target[VFS_PATH_MAX];
+    if (uaccess_str_ok(upath) && strncmp(path, self_fd, sizeof(self_fd) - 1u) == 0) {
+        int fd = 0;
+        const char *p = path + sizeof(self_fd) - 1u;
+        for (; *p >= '0' && *p <= '9' && fd < 1000; p++)
+            fd = fd * 10 + (*p - '0');
+        fd_entry_t *e = get_fd(fd);
+        if (*p || !e || !fd_path(e, target))
+            return -ENOENT;
+        uint32_t n = (uint32_t)strlen(target);
+        if (n > size)
+            n = size;
+        if (bad_out(out, n))
+            return -EFAULT;
+        memcpy((void *)(uintptr_t)out, target, n);
+        return (long)n;
+    }
+    long r = do_access(upath);
     return r ? r : -EINVAL;                     /* exists, and is not a link */
 }
 
@@ -846,8 +904,8 @@ long syscall_linux(registers_t *regs)
     case SYS_CHMOD: case SYS_CHOWN32: case SYS_LCHOWN32:
         return do_access(a);
     case SYS_FCHMODAT:    return (r = bad_at((int)a, b)) ? r : do_access(b);
-    case SYS_READLINK:    return do_readlink(a);
-    case SYS_READLINKAT:  return (r = bad_at((int)a, b)) ? r : do_readlink(b);
+    case SYS_READLINK:    return do_readlink(a, b, c);
+    case SYS_READLINKAT:  return (r = bad_at((int)a, b)) ? r : do_readlink(b, c, d);
     case SYS_OPENAT:
         return (r = bad_at((int)a, b)) ? r : syscall_again(regs, SYS_OPEN, b, c, d);
     case SYS_MKDIRAT:

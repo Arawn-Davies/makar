@@ -41,7 +41,7 @@
 #define SYS_MPROTECT  125   /* int mprotect(addr, len, prot) -- toggles writable */
 #define SYS_MMAP2     192   /* void *mmap2(addr,len,prot,flags,fd,pgoff) -- anon + file-backed */
 /* musl/Linux process-startup syscalls (hosted toolchain bring-up) */
-#define SYS_IOCTL          54   /* int ioctl(fd, req, ...) -- stub (-ENOTTY)        */
+#define SYS_IOCTL          54   /* int ioctl(fd, req, arg)  -- terminals; see makar_abi.h */
 #define SYS_WRITEV        146   /* ssize_t writev(fd, const struct iovec*, int)     */
 #define SYS_RT_SIGPROCMASK 175  /* int rt_sigprocmask(how, set, oldset, sigsetsize) -- stub */
 #define SYS_FUTEX         240   /* int futex(...) -- no-op (single-threaded) */
@@ -61,7 +61,7 @@
 /* Makar extensions: 1000 + n.  Linux i386 owns everything below 1000, and a
  * hosted libc uses it: musl's madvise(219), getdents64(220) and tkill(238) must
  * never land on a Makar call.  Add new extensions past the highest here. */
-#define SYS_GETKEY     1200  /* int getkey(void)  - raw single-char keyboard     */
+#define SYS_GETKEY     1200  /* int getkey(int nonblock) - one key, or -EAGAIN   */
 #define SYS_PUTCH_AT   1201  /* int putch_at(tty_cell_t*, uint32_t n)            */
 #define SYS_SET_CURSOR 1202  /* void set_cursor(uint32_t col, uint32_t row)      */
 #define SYS_TTY_CLEAR  1203  /* void tty_clear(uint8_t clr)                      */
@@ -117,8 +117,7 @@
  * current password is wrong, -1 otherwise (bad args / read-only live rootfs). */
 #define SYS_PASSWD          1270 /* int passwd(const char *old, const char *new)    */
 #define SYS_CAD_PENDING     1271 /* int cad_pending(void) - test+clear Ctrl-Alt-Del */
-#define SYS_PTY_WINSIZE     1272 /* int pty_winsize(int fd, (cols<<16)|rows) - set a
-                                 * pipe's pty window size (GUI terminal -> child) */
+/* 1272 was SYS_PTY_WINSIZE; terminals are ptys now (TIOCSWINSZ). */
 #define SYS_INSTALL_EXEC    1273 /* int install_exec(cmd, ptr) - stepped headless
                                  * installer for the GUI front-end.  EBX cmd:
                                  * 0=begin(params*) 1=step(progress*) 2=finish(params*).

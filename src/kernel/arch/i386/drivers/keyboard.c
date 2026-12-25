@@ -112,6 +112,7 @@
 #include <kernel/atomic.h>
 #include <kernel/task.h>
 #include <kernel/signal.h>
+#include <kernel/pty.h>
 #include <kernel/timer.h>
 #include <kernel/vesa_tty.h>
 #include <kernel/serial.h>
@@ -1033,7 +1034,7 @@ static void on_make(kc_t kc)
      * before the kernel terminates them on the next schedule pass. */
     if (mod_ctrl && letter == 'c') {
         task_t *f = __atomic_load_n(&kb_focused, __ATOMIC_ACQUIRE);
-        if (f)
+        if (f && tty_console_isig(f))
             sig_send(f, SIGINT);
         kb_route(0x03);
         return;
@@ -1718,6 +1719,13 @@ static void kb_service_cad(void)
 int kb_take_cad_pending(void)
 {
     return __atomic_exchange_n(&kb_cad_pending, 0, __ATOMIC_ACQ_REL) ? 1 : 0;
+}
+
+void keyboard_idle(void)
+{
+    vesa_tty_caret_blink_tick(timer_get_ticks());
+    vtty_drain_pending();
+    kb_service_cad();
 }
 
 unsigned char keyboard_getchar(void)

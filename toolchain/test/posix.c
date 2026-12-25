@@ -9,6 +9,9 @@
 #include <fcntl.h>
 #include <math.h>
 #include <poll.h>
+#include <pty.h>
+#include <termios.h>
+#include <sys/ioctl.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
@@ -161,6 +164,41 @@ static void library(void)
     check(sysconf(_SC_OPEN_MAX) == 64, "sysconf");
 }
 
+static void terminals(void)
+{
+    int m, s, st;
+    char name[64], buf[64];
+    struct termios t;
+    struct winsize w = { 30, 90, 0, 0 };
+    check(openpty(&m, &s, name, 0, &w) == 0 && isatty(s) && isatty(m), "openpty");
+    check(ttyname(s) && !strcmp(ttyname(s), name), "ttyname");
+    check(tcgetattr(s, &t) == 0, "tcgetattr");
+    cfmakeraw(&t);
+    check(tcsetattr(s, TCSANOW, &t) == 0 && write(m, "\r", 1) == 1 &&
+          read(s, buf, 1) == 1 && buf[0] == '\r', "raw mode");
+    close(m);
+    close(s);
+
+    pid_t pid = forkpty(&m, 0, 0, &w);
+    if (pid == 0) {
+        int fd = open("/dev/tty", O_RDWR);
+        struct winsize g;
+        ioctl(fd, TIOCGWINSZ, &g);
+        dprintf(fd, "%d %d %d", g.ws_row, g.ws_col, tcgetpgrp(fd) == getpid());
+        _exit(0);
+    }
+    int n = 0, r;
+    while ((r = read(m, buf + n, sizeof(buf) - 1 - n)) > 0) n += r;
+    buf[n] = 0;
+    waitpid(pid, &st, 0);
+    check(!strcmp(buf, "30 90 1"), "forkpty and /dev/tty");
+    close(m);
+    int f = open("/tmp/tty.txt", O_RDWR | O_CREAT, 0600);
+    check(!isatty(f) && errno == ENOTTY, "a file is not a terminal");
+    close(f);
+    unlink("/tmp/tty.txt");
+}
+
 int main(int argc, char **argv)
 {
 #ifndef __makar__
@@ -174,6 +212,7 @@ int main(int argc, char **argv)
     processes(argv[0]);
     signals();
     waiting();
+    terminals();
     library();
     fprintf(stderr, "musl: %d failed\n", fails);
     return fails != 0;

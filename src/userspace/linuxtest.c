@@ -325,8 +325,111 @@ static void test_process(void)
     check(sys5(9999, 0, 0, 0, 0, 0) == -38, "unknown call: ENOSYS");
 }
 
+/* Start `av` on a new pty and return the master; its number goes to *n. */
+static int on_pty(char **av, int *n, int *pid)
+{
+    int m = sys_open("/dev/ptmx", O_RDWR | O_NONBLOCK | O_CLOEXEC);
+    if (m < 0 || sys_ioctl(m, TIOCGPTN, (long)n) != 0) return -1;
+    char path[] = "/dev/pts/?";
+    path[9] = (char)('0' + *n);
+    *pid = sys_fork();
+    if (*pid == 0) {
+        sys_setsid();
+        int s = sys_open(path, O_RDWR);
+        sys_dup2(s, 0); sys_dup2(s, 1); sys_dup2(s, 2);
+        if (s > 2) sys_close(s);
+        sys_execve(av[0], av, 0);
+        sys_exit(127);
+    }
+    return m;
+}
+
+/* Read from `fd` until `want` appears, for up to 5 s. */
+static int expect(int fd, const char *want)
+{
+    static char seen[2048];
+    int len = 0;
+    unsigned int t0 = sys_uptime();
+    while (sys_uptime() - t0 < 500 && len < 2000) {
+        long n = sys_read(fd, seen + len, 1);
+        if (n != 1) { sys_yield(); continue; }
+        len++;
+        int w = 0;
+        while (want[w]) w++;
+        if (len < w) continue;
+        int i = 0;
+        while (i < w && seen[len - w + i] == want[i]) i++;
+        if (i == w) return 1;
+    }
+    return 0;
+}
+
+static void test_pty(void)
+{
+    char b[64], path[] = "/dev/pts/?";
+    struct termios t;
+    struct winsize w = { 40, 100, 0, 0 }, got = { 0, 0, 0, 0 };
+    int n = -1, m = sys_open("/dev/ptmx", O_RDWR | O_NONBLOCK);
+    check(m >= 0 && sys_ioctl(m, TIOCGPTN, (long)&n) == 0 && n >= 0, "/dev/ptmx");
+    path[9] = (char)('0' + n);
+    int s = sys_open(path, O_RDWR | O_NOCTTY | O_NONBLOCK);
+    check(s >= 0 && sys_ioctl(s, TCGETS, (long)&t) == 0 && (t.c_lflag & ICANON), "/dev/pts and TCGETS");
+    check(sys_ioctl(m, TIOCSWINSZ, (long)&w) == 0 && sys_ioctl(s, TIOCGWINSZ, (long)&got) == 0 &&
+          got.ws_row == 40 && got.ws_col == 100, "window size");
+
+    sys_write(m, "ax\177b", 4);
+    check(sys_read(s, b, 64) == -11, "line mode waits for Enter");
+    sys_write(m, "\rnext", 5);
+    check(sys_read(s, b, 64) == 3 && b[0] == 'a' && b[1] == 'b' && b[2] == '\n', "line editing");
+    check(sys_read(m, b, 64) == 8 && b[2] == '\b' && b[5] == 'b' && b[6] == '\r' && b[7] == '\n', "echo");
+
+    t.c_lflag &= ~(unsigned int)(ICANON | ECHO);
+    sys_ioctl(s, TCSETS, (long)&t);
+    check(sys_read(s, b, 64) == 4 && b[0] == 'n' && b[3] == 't', "raw mode");
+    sys_write(s, "x\ny", 3);
+    check(sys_read(m, b, 64) == 4 && b[1] == '\r' && b[2] == '\n', "output newlines");
+    sys_close(s);
+    check(sys_read(m, b, 64) == -5, "EIO once the other end is closed");
+    sys_close(m);
+    check(sys_open(path, O_RDWR) == -2, "a closed pty is gone");
+    int f = sys_open("/dev/null", O_RDWR);
+    check(sys_ioctl(f, TCGETS, (long)&t) == -25, "/dev/null is not a terminal");
+    sys_close(f);
+
+    int pid, st = 0;
+    char *shell[] = { "/apps/sh.elf", "--user=root", 0 };
+    m = on_pty(shell, &n, &pid);
+    /* Left arrow, then b before a. */
+    sys_write(m, "echo [a]\033[D\033[Db\r", 16);
+    check(expect(m, "\n[ba]"), "a shell on a pty, with arrow keys");
+    sys_write(m, "\004", 1);
+    syscall3(SYS_WAIT4, pid, (long)&st, 0);
+    check(st == 0, "Ctrl-D ends the shell");
+    sys_close(m);
+
+    char *wait[] = { "/apps/sh.elf", "-c", "echo ready; sleep 60", 0 };
+    m = on_pty(wait, &n, &pid);
+    int up = expect(m, "ready");
+    unsigned int t0 = sys_uptime();
+    sys_write(m, "\003", 1);
+    while (syscall3(SYS_WAIT4, pid, (long)&st, 1) == 0 && sys_uptime() - t0 < 500) sys_yield();
+    check(up && sys_uptime() - t0 < 500, "Ctrl-C reaches the command");
+    sys_close(m);
+
+    char *cat[] = { "/apps/linuxtest.elf", "cat", 0 };
+    m = on_pty(cat, &n, &pid);
+    up = expect(m, "ready");
+    sys_close(m);
+    syscall3(SYS_WAIT4, pid, (long)&st, 0);
+    check(up && st == 1, "closing the terminal sends SIGHUP");
+}
+
 int main(int argc, char **argv, char **envp)
 {
+    if (argc == 2 && str_eq(argv[1], "cat")) {
+        sys_write(1, "ready", 5);
+        for (;;) sys_yield();
+    }
     if (argc > 1) return exec_child(argc, argv, envp);
     test_fds();
     test_exec(argv);
@@ -335,6 +438,7 @@ int main(int argc, char **argv, char **envp)
     test_poll();
     test_files();
     test_process();
+    test_pty();
     check(deep_stack(200) == 1, "stack grows to 800 KiB");
     return g_fail;
 }

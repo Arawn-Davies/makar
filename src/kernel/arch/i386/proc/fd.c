@@ -12,7 +12,7 @@
 
 #include <kernel/fd.h>
 #include <kernel/heap.h>
-#include <kernel/keyboard.h>
+#include <kernel/pty.h>
 #include <kernel/serial.h>
 #include <kernel/socket.h>
 #include <kernel/syscall.h>
@@ -96,6 +96,8 @@ static int entry_put(fd_entry_t *e)
             kfree(e->data);
     } else if (e->kind == FD_KIND_PIPE) {
         pipe_ref(e, -1);
+    } else if (e->kind == FD_KIND_PTY) {
+        pty_ref(e, -1);
     } else if (e->kind == FD_KIND_SOCKET) {
         ksock_close(e->sock_id);   /* close/abort the TCP connection */
     }
@@ -153,6 +155,8 @@ fd_table_t *fd_table_clone(const fd_table_t *src)
         c->refs = 0;
         if (c->kind == FD_KIND_PIPE)
             pipe_ref(c, +1);
+        else if (c->kind == FD_KIND_PTY)
+            pty_ref(c, +1);
         t->slots[i] = c;
     }
     return t;
@@ -242,7 +246,8 @@ int fd_poll(const fd_entry_t *e)
 {
     switch (e->kind) {
     case FD_KIND_KEYBOARD:
-        return keyboard_has_input() ? FD_POLLIN : 0;
+    case FD_KIND_PTY:
+        return tty_poll(e);
     case FD_KIND_PIPE: {
         const pipe_ring_t *r = e->pipe;
         if (!r)
@@ -297,9 +302,14 @@ void fd_table_hangup(fd_table_t *tbl)
 {
     for (int i = 0; tbl && i < TASK_MAX_FDS; i++) {
         fd_entry_t *e = tbl->slots[i];
-        if (e && e->kind == FD_KIND_PIPE && e->refs == 0) {
+        if (!e || e->refs != 0)
+            continue;
+        if (e->kind == FD_KIND_PIPE)
             pipe_ref(e, -1);
-            e->kind = FD_KIND_NONE;
-        }
+        else if (e->kind == FD_KIND_PTY)
+            pty_ref(e, -1);
+        else
+            continue;
+        e->kind = FD_KIND_NONE;
     }
 }

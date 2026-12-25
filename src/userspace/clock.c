@@ -146,10 +146,8 @@ static void draw_all(const char *date, const char *time_str)
 
 static int read_key_nb(void)
 {
-    unsigned char c;
-    long r = sys_read(0, &c, 1);
-    if (r == 1) return (int)c;
-    return -1;
+    int c = sys_getkey_nb();
+    return c < 0 ? -1 : c;
 }
 
 int main(int argc, char **argv, char **envp)
@@ -160,13 +158,6 @@ int main(int argc, char **argv, char **envp)
     s_rows = (int)sys_term_rows();
     if (s_cols > MAX_COLS) s_cols = MAX_COLS;
     if (s_rows > MAX_ROWS) s_rows = MAX_ROWS;
-
-    if (sys_fcntl(0, F_SETFL, O_NONBLOCK) != 0) {
-        const char *e = "clock: sys_fcntl failed\n";
-        unsigned int n = 0; while (e[n]) n++;
-        sys_write_serial(e, n);
-        return 1;
-    }
 
     char date[16] = "YYYY-MM-DD";
     char time_str[16] = "HH:MM:SS";
@@ -201,7 +192,6 @@ int main(int argc, char **argv, char **envp)
         sys_yield();
     }
 
-    sys_fcntl(0, F_SETFL, 0);
     /* No sys_shell_clear here: the shell's post-fullscreen restore path
      * (shell_exec_elf + shell_restore_screen) reapplies the per-VT
      * palette and wipes the backing grid.  An app reaching into VT

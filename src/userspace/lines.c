@@ -48,10 +48,8 @@ static int s_abs(int x) { return x < 0 ? -x : x; }
 
 static int read_key_nb(void)
 {
-    unsigned char c;
-    long r = sys_read(0, &c, 1);
-    if (r == 1) return (int)c;
-    return -1;
+    int c = sys_getkey_nb();
+    return c < 0 ? -1 : c;
 }
 
 /* Pick a non-zero velocity in [-v_max..-1] U [1..v_max].  Larger speeds
@@ -270,7 +268,6 @@ int main(int argc, char **argv, char **envp)
 {
     (void)argc; (void)argv; (void)envp;
 
-    if (sys_fcntl(0, F_SETFL, O_NONBLOCK) != 0) return 1;
     s_rng = sys_uptime() * 2654435761u + 1u;
 
     unsigned int info = sys_fb_info();
@@ -286,6 +283,5 @@ int main(int argc, char **argv, char **envp)
         run_cell_mode();
     }
 
-    sys_fcntl(0, F_SETFL, 0);
     return 0;
 }

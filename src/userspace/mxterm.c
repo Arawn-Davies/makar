@@ -1,6 +1,6 @@
 /*
  * mxterm.elf -- a real ANSI/VT100+ terminal, as a makx client.  Forks
- * /apps/sh.elf over a pair of pipes, feeds the child's byte stream through the
+ * /apps/sh.elf on a pty, feeds the child's byte stream through the
  * vt100 emulator core (vt100.c), and renders its colour cell grid into the makx
  * surface; forwards keys the display server delivers to the shell's stdin.
  *
@@ -31,7 +31,7 @@ static const gfx_u32 PAL[16] = {
     RGB(0x55,0x55,0xff), RGB(0xff,0x55,0xff), RGB(0x55,0xff,0xff), RGB(0xff,0xff,0xff) };
 
 static vt_term vt;
-static int term_pid=-1, term_in=-1, term_out=-1;
+static int term_pid=-1, term_fd=-1;
 static const char *g_runcmd = 0;
 
 /* ---- menus / selection / scrollback view (T52) -------------------------- */
@@ -44,16 +44,28 @@ enum { T_COPY=1, T_PASTE, T_SELALL, T_ABOUT };
 
 static void feed(const char *s){ while(*s) vt_putc(&vt,(unsigned char)*s++); }
 
+static void term_resize(void){
+    struct winsize ws={(unsigned short)vt.rows,(unsigned short)vt.cols,0,0};
+    if(term_fd>=0) sys_ioctl(term_fd,TIOCSWINSZ,(long)&ws);
+}
 static void term_spawn(void){
     if(term_pid>0)return;
-    int ip[2],op[2];
-    if(sys_pipe(ip)<0||sys_pipe(op)<0){ feed("terminal: pipe failed\r\n"); return; }
+    int n;
+    term_fd=sys_open("/dev/ptmx",O_RDWR|O_NONBLOCK|O_CLOEXEC);
+    if(term_fd<0||sys_ioctl(term_fd,TIOCGPTN,(long)&n)<0){ feed("terminal: no pty free\r\n"); return; }
+    term_resize();
     int pid=sys_fork();
     if(pid<0){ feed("terminal: fork failed\r\n"); return; }
     if(pid==0){
-        sys_close(ip[1]);sys_close(op[0]);
-        sys_dup2(ip[0],0);sys_dup2(op[1],1);sys_dup2(op[1],2);
-        sys_close(ip[0]);sys_close(op[1]);
+        char pts[16]="/dev/pts/",num[4];
+        int d=0; if(n>=10)num[d++]=(char)('0'+n/10); num[d++]=(char)('0'+n%10); num[d]=0;
+        scat(pts,num);
+        sys_close(term_fd);
+        sys_setsid();                    /* opening the slave makes it our terminal */
+        int s=sys_open(pts,O_RDWR);
+        if(s<0)sys_exit(127);
+        sys_dup2(s,0);sys_dup2(s,1);sys_dup2(s,2);
+        if(s>2)sys_close(s);
         if(g_runcmd){
             char *av[4]={"sh.elf","-c",(char*)g_runcmd,0};
             sys_execve("/apps/sh.elf",av,(char*const*)0);
@@ -64,37 +76,49 @@ static void term_spawn(void){
         sys_execve("/apps/sh.elf",av,(char*const*)0);
         sys_exit(127);
     }
-    term_pid=pid;term_in=ip[1];term_out=op[0];
-    sys_close(ip[0]);sys_close(op[1]);
-    sys_fcntl(term_out,F_SETFL,O_NONBLOCK);
-    sys_fcntl(term_in,F_SETFL,O_NONBLOCK);
-    sys_pty_winsize(term_out, vt.cols, vt.rows);
+    term_pid=pid;
 }
 static void term_kill(void){
+    if(term_fd>=0)sys_close(term_fd);    /* hangs up whatever runs in the window */
+    term_fd=-1;
     if(term_pid>0){sys_kill(term_pid,SIGKILL);int st;sys_wait4(term_pid,&st,0);}
-    if(term_in>=0)sys_close(term_in);
-    if(term_out>=0)sys_close(term_out);
-    term_pid=-1;term_in=-1;term_out=-1;
+    term_pid=-1;
 }
 static int term_pump(void){
-    if(term_out<0)return 0;
+    if(term_fd<0)return 0;
     unsigned char b[256];int dirty=0;
-    for(;;){long n=sys_read(term_out,b,sizeof b);if(n<=0)break;for(long i=0;i<n;i++)vt_putc(&vt,b[i]);dirty=1;if(n<(long)sizeof b)break;}
+    for(;;){long n=sys_read(term_fd,b,sizeof b);if(n<=0)break;for(long i=0;i<n;i++)vt_putc(&vt,b[i]);dirty=1;if(n<(long)sizeof b)break;}
     if(term_pid>0){int st;if(sys_wait4(term_pid,&st,WNOHANG)==term_pid){term_pid=-1;feed("\r\n[shell exited]\r\n");dirty=1;}}
     return dirty;
 }
+/* Type at the shell.  Gives up after a while if nothing there is reading. */
+static void term_send(const char *s,int n){
+    int tries=0;
+    while(term_fd>=0&&n>0&&tries<200){
+        long w=sys_write(term_fd,s,(unsigned)n);
+        if(w>0){s+=w;n-=(int)w;tries=0;}
+        else{tries++;sys_yield();}
+    }
+}
 static void term_key(int k){
-    if(term_in<0)return;
-    unsigned char b=(unsigned char)k;
-    if(b=='\r')b='\n';
-    if(b==0x03 && term_pid>0) sys_kill(term_pid,SIGINT);
-    sys_write(term_in,&b,1);
+    static const struct{unsigned char key;const char*seq;}seqs[]={
+#define X(key,seq) {key,"\033" seq},
+        MAKAR_KEY_SEQUENCES(X)
+#undef X
+    };
+    char b=(char)k;
+    for(unsigned i=0;i<sizeof seqs/sizeof seqs[0];i++)
+        if(seqs[i].key==(unsigned char)k){ int n=0; while(seqs[i].seq[n])n++; term_send(seqs[i].seq,n); return; }
+    if(k>=0x80)return;                   /* modifier keys and the like */
+    if(b=='\n')b='\r';
+    if(b=='\b')b=0x7f;
+    term_send(&b,1);
 }
 static void term_paste(void){
-    if(term_in<0)return;
     char cb[4096]; int n=sys_clip_get(cb,sizeof cb); if(n<=0)return;
     if(n>(int)sizeof cb)n=(int)sizeof cb;
-    for(int i=0;i<n;i++){ unsigned char b=(unsigned char)cb[i]; if(b=='\r')b='\n'; sys_write(term_in,&b,1); }
+    for(int i=0;i<n;i++) if(cb[i]=='\n')cb[i]='\r';
+    term_send(cb,n);
 }
 
 /* ---- scrollback addressing + selection ---------------------------------- */
@@ -150,7 +174,7 @@ static void term_fit(gfx_surface *s){
     if(cols<1)cols=1; if(rows<1)rows=1;
     if(cols!=vt.cols||rows!=vt.rows){
         vt_resize(&vt,cols,rows);
-        if(term_out>=0) sys_pty_winsize(term_out, vt.cols, vt.rows);
+        term_resize();
     }
 }
 /* Map a client pixel to a (logical line, col); clamped to the grid. */

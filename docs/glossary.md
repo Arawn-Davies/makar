@@ -42,7 +42,7 @@ this page — open an issue.
 | **CSI** | Control Sequence Introducer | The `ESC [` prefix of most ANSI sequences (e.g. `ESC[31m`, `ESC[2J`). |
 | **SGR** | Select Graphic Rendition | The `ESC[…m` family that sets colour/bold/reverse for following text. |
 | **CUP / ED / EL** | Cursor Position / Erase Display / Erase Line | Common CSI ops: move the cursor, clear the screen, clear a line. |
-| **pty** | pseudo-terminal | A terminal not backed by hardware — here the GUI terminal's pipe to its shell. `SYS_PTY_WINSIZE` publishes its size. |
+| **pty** | pseudo-terminal | A terminal not backed by hardware: one program holds the master end and plays the screen and keyboard for whatever runs on the other. See `proc/pty.c`. |
 | **TUI** | Text User Interface | A full-screen text-mode app drawn with the cell API (maktop, vix, cfdisk). |
 
 ## Memory & CPU

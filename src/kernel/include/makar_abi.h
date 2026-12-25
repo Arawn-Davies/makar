@@ -43,6 +43,7 @@ struct timespec { int tv_sec; int tv_nsec; };
 #define O_ACCMODE 3       /* mask: (flags & O_ACCMODE) is the access mode */
 #define O_CREAT   0100    /* create file if it doesn't exist              */
 #define O_EXCL    0200    /* with O_CREAT: fail if it exists              */
+#define O_NOCTTY  0400    /* don't make it the controlling terminal       */
 #define O_TRUNC   01000   /* truncate to zero length on open              */
 #define O_APPEND  02000   /* writes always land at end                    */
 #define O_NONBLOCK 04000  /* return -EAGAIN instead of waiting            */
@@ -163,6 +164,84 @@ struct sockaddr_in {
     unsigned char  sin_zero[8];                    /* pad to 16 bytes          */
 };
 #endif
+
+/* ------------------------------------------------------------------------
+ * Terminals (SYS_IOCTL) -- Linux i386 layouts and request numbers.
+ * ------------------------------------------------------------------------ */
+#ifndef _MAKAR_STRUCT_TERMIOS_DEFINED
+#define _MAKAR_STRUCT_TERMIOS_DEFINED
+#define NCCS 19
+struct termios {
+    unsigned int  c_iflag, c_oflag, c_cflag, c_lflag;
+    unsigned char c_line;
+    unsigned char c_cc[NCCS];
+};
+struct winsize { unsigned short ws_row, ws_col, ws_xpixel, ws_ypixel; };
+#endif
+
+/* c_cc */
+#define VINTR    0
+#define VQUIT    1
+#define VERASE   2
+#define VKILL    3
+#define VEOF     4
+#define VTIME    5
+#define VMIN     6
+#define VSTART   8
+#define VSTOP    9
+#define VSUSP    10
+#define VEOL     11
+#define VREPRINT 12
+#define VWERASE  14
+#define VLNEXT   15
+/* c_iflag */
+#define ISTRIP   0000040
+#define INLCR    0000100
+#define IGNCR    0000200
+#define ICRNL    0000400
+#define IXON     0002000
+/* c_oflag */
+#define OPOST    0000001
+#define ONLCR    0000004
+/* c_cflag */
+#define B38400   0000017
+#define CS8      0000060
+#define CREAD    0000200
+#define HUPCL    0002000
+/* c_lflag */
+#define ISIG     0000001
+#define ICANON   0000002
+#define ECHO     0000010
+#define ECHOE    0000020
+#define ECHOK    0000040
+#define ECHONL   0000100
+#define NOFLSH   0000200
+#define ECHOCTL  0001000
+#define ECHOKE   0004000
+#define IEXTEN   0100000
+
+#define TCGETS      0x5401
+#define TCSETS      0x5402
+#define TCSETSW     0x5403
+#define TCSETSF     0x5404
+#define TCSBRK      0x5409
+#define TCXONC      0x540A
+#define TCFLSH      0x540B   /* arg: TCIFLUSH, TCOFLUSH or TCIOFLUSH */
+#define TIOCSCTTY   0x540E
+#define TIOCGPGRP   0x540F
+#define TIOCSPGRP   0x5410
+#define TIOCOUTQ    0x5411
+#define TIOCGWINSZ  0x5413
+#define TIOCSWINSZ  0x5414
+#define FIONREAD    0x541B
+#define FIONBIO     0x5421
+#define TIOCNOTTY   0x5422
+#define TIOCGSID    0x5429
+#define TIOCGPTN    0x80045430
+#define TIOCSPTLCK  0x40045431
+#define TCIFLUSH    0
+#define TCOFLUSH    1
+#define TCIOFLUSH   2
 
 /* Network configuration for SYS_NET_CONFIG (Settings > Network).  dhcp != 0
  * requests DHCP and ignores the address fields; otherwise the four dotted-quad

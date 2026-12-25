@@ -99,15 +99,15 @@ static int  s_atoi(const char *s)
  * rather than the shell. */
 static volatile int g_fg_child = 0;
 
-/* SIGINT handler: forward the interrupt to the foreground command if one is
- * running, otherwise do nothing (the line editor handles ^C at the prompt via
- * the 0x03 byte).  Installed for every interactive shell -- on the classic VT
- * the kernel already delivers SIGINT straight to the focused child, but in the
- * GUI terminal the child isn't keyboard-focused, so mxterm signals the shell
- * and we relay it here.  Never terminates the shell. */
+static volatile int g_interrupted = 0;
+
+/* SIGINT in an interactive shell: pass it to the foreground command, or stop a
+ * builtin that is waiting.  Never ends the shell.  (At the prompt Ctrl-C arrives
+ * as a plain 0x03 byte.)  Shells running a script keep the default action. */
 static void on_sigint(int sig)
 {
     (void)sig;
+    g_interrupted = 1;
     int c = g_fg_child;
     if (c > 0) sys_kill(c, SIGINT);
 }
@@ -497,8 +497,25 @@ done:
 static char g_prompt[VFS_PATH_MAX + 64];
 static void build_prompt(char *out, unsigned int outsz);
 
-/* readline result: 0+ = length, -1 = EOF/Ctrl-D, -2 = Ctrl-C aborted. */
-static int readline(const char *prompt, char *buf)
+/* Editing needs every key as it is typed, with nothing echoed and Ctrl-C as a
+ * plain byte.  Commands run with the settings the shell started with, so one that
+ * dies without putting the terminal back does no lasting harm. */
+static void term_mode(int editing)
+{
+    static struct termios s_normal;
+    static int s_known;
+    if (!s_known) {
+        if (sys_ioctl(0, TCGETS, (long)&s_normal) != 0) return;   /* not a terminal */
+        s_known = 1;
+    }
+    struct termios t = s_normal;
+    if (editing) t.c_lflag &= ~(unsigned int)(ICANON | ECHO | ISIG);
+    sys_ioctl(0, TCSETS, (long)&t);
+}
+
+/* readline result: 0+ = length, -1 = EOF/Ctrl-D, -2 = Ctrl-C aborted, -3 = the
+ * terminal or pipe has closed. */
+static int edit_line(const char *prompt, char *buf)
 {
     put_s(prompt);
 
@@ -519,6 +536,7 @@ static int readline(const char *prompt, char *buf)
 
     for (;;) {
         int c = sys_getkey();
+        if (c == -1) return -3;
         if (c < 0) continue;
         unsigned char ch = (unsigned char)c;
 
@@ -682,6 +700,14 @@ static int readline(const char *prompt, char *buf)
         sys_write(1, &buf[cur - 1], len - (cur - 1));
         for (unsigned int i = 0; i < len - cur; i++) put_c('\b');
     }
+}
+
+static int readline(const char *prompt, char *buf)
+{
+    term_mode(1);
+    int n = edit_line(prompt, buf);
+    term_mode(0);
+    return n;
 }
 
 /* ---------- tokenizer + glob ---------- */
@@ -1011,8 +1037,9 @@ static int run_builtin(int argc, char **argv, int *should_exit, int *exit_status
         unsigned int ticks = sleep_ticks_from_arg(argv[1]);
         unsigned int start = sys_uptime();
         unsigned int target = start + ticks;
-        while (sys_uptime() < target) sys_yield();
-        g_last_status = 0;
+        g_interrupted = 0;
+        while (sys_uptime() < target && !g_interrupted) sys_yield();
+        g_last_status = g_interrupted ? 130 : 0;
         return 1;
     }
     if (s_eq(argv[0], "[")) {
@@ -1130,6 +1157,7 @@ static int spawn_background(const char *path, char **argv)
     if (pid < 0) { put_s("sh: fork failed\n"); return 1; }
     if (pid == 0) {
         apply_pending_redirects_in_child();
+        sys_setpgid(0, 0);       /* Ctrl-C is for the foreground */
         sys_execve(path, argv, vars_envp());
         sys_exit(127);
     }
@@ -2027,7 +2055,8 @@ int main(int argc, char **argv, char **envp)
         ignore_login_shell_signals();
     /* Forward Ctrl-C to the foreground command instead of ignoring it (login)
      * or dying (default).  Installed last so it overrides the login SIG_IGN. */
-    sys_signal(SIGINT, on_sigint);
+    if (!cmd_string && !script_path)
+        sys_signal(SIGINT, on_sigint);
 
     /* Resolve hostname (best-effort). */
     char hbuf[HOST_MAX];
@@ -2140,6 +2169,7 @@ int main(int argc, char **argv, char **envp)
         sys_shell_ready();
         build_prompt(g_prompt, sizeof(g_prompt));
         int n = readline(g_prompt, line);
+        if (n == -3) break;
         if (n == -1) {
             put_c('\n');
             if (g_login) { put_s("(use `shutdown` or `reboot` to power off)\n"); continue; }

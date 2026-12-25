@@ -6,12 +6,13 @@
 #include <kernel/mouse.h>
 #include <kernel/ide.h>
 #include <kernel/partition.h>
+#include <kernel/pty.h>
 #include <kernel/random.h>
 #include <kernel/tty.h>
 #include <kernel/vtty.h>
 #include <string.h>
 
-#define DEVFS_MAX_NODES   32
+#define DEVFS_MAX_NODES   56
 #define ATA_SECTOR        512u
 #define ATAPI_SECTOR      2048u
 
@@ -24,6 +25,9 @@ typedef enum {
     DEV_NULL,       /* /dev/null -- discards writes, reads as EOF */
     DEV_ZERO,       /* /dev/zero -- discards writes, reads as zeros */
     DEV_RANDOM,     /* /dev/random, /dev/urandom -- writes add entropy */
+    DEV_CTTY,       /* /dev/tty -- whichever terminal the caller is on */
+    DEV_PTMX,       /* /dev/ptmx -- each open makes a new pty */
+    DEV_PTS,        /* /dev/pts/N -- that pty's other end, while it exists */
 } dev_kind_t;
 
 #define MOUSE_SNAP_CAP  256u   /* /dev/mouse snapshot upper bound */
@@ -138,6 +142,34 @@ void devfs_init(void)
     /* The same source: it is seeded at boot, so neither ever needs to block. */
     add_node("random",  0, DEV_RANDOM, 0, 0, 0);
     add_node("urandom", 0, DEV_RANDOM, 0, 0, 0);
+
+    add_node("tty",  0, DEV_CTTY, 0, 0, 0);
+    add_node("ptmx", 0, DEV_PTMX, 0, 0, 0);
+    for (int i = 0; i < PTY_MAX; i++) {
+        char nm[16] = "pts/";
+        int o = 4;
+        if (i >= 10) nm[o++] = (char)('0' + i / 10);
+        nm[o++] = (char)('0' + i % 10);
+        nm[o] = '\0';
+        add_node(nm, (uint8_t)i, DEV_PTS, 0, 0, 0);
+    }
+}
+
+/* Nodes for ptys that aren't open don't exist as far as anyone can tell. */
+static int node_visible(const dev_node_t *n)
+{
+    return n->kind != DEV_PTS || pty_exists(n->drive);
+}
+
+int devfs_open_tty(int idx, fd_entry_t *e, int ctty)
+{
+    if (idx < 0 || idx >= s_count) return 1;
+    switch (s_nodes[idx].kind) {
+    case DEV_CTTY: return tty_open_current(e);
+    case DEV_PTMX: return pty_open_master(e);
+    case DEV_PTS:  return pty_open_slave(e, s_nodes[idx].drive, ctty);
+    default:       return 1;
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -155,7 +187,8 @@ int devfs_lookup(const char *path)
     const char *name = rel_name(path);
     if (!name) return -1;
     for (int i = 0; i < s_count; i++) {
-        if (strcmp(name, s_nodes[i].name) == 0) return i;
+        if (strcmp(name, s_nodes[i].name) == 0)
+            return node_visible(&s_nodes[i]) ? i : -1;
     }
     return -1;
 }
@@ -214,7 +247,7 @@ long devfs_pread(int idx, void *buf, uint32_t len, uint32_t off)
     if (idx < 0 || idx >= s_count || !buf) return -1;
     dev_node_t *n = &s_nodes[idx];
     if (n->kind == DEV_TTY) return 0;       /* VT sink: nothing to read back */
-    if (n->kind == DEV_NULL) return 0;      /* EOF */
+    if (n->kind == DEV_NULL || n->kind >= DEV_CTTY) return 0;   /* EOF */
     if (n->kind == DEV_ZERO) { memset(buf, 0, len); return (long)len; }
     if (n->kind == DEV_RANDOM) { random_bytes(buf, len); return (long)len; }
     if (n->kind == DEV_MOUSE) {             /* render the live input snapshot */
@@ -262,7 +295,7 @@ long devfs_pwrite(int idx, const void *buf, uint32_t len, uint32_t off)
         for (uint32_t i = 0; i < len; i++) random_stir(((const uint8_t *)buf)[i]);
         return (long)len;
     }
-    if (n->readonly) return -1;
+    if (n->readonly || n->kind >= DEV_CTTY) return -1;
 
     uint32_t ssz   = node_sector_size(n);
     uint32_t total = n->sectors * ssz;
@@ -302,6 +335,7 @@ int devfs_ls(const char *path)
 
     if (path[1] == '\0') {
         for (int i = 0; i < s_count; i++) {
+            if (!node_visible(&s_nodes[i])) continue;
             t_writestring(s_nodes[i].name);
             t_writestring("\n");
         }
@@ -327,7 +361,8 @@ int devfs_complete(const char *dir, const char *prefix,
     if (!cb) return -1;
     size_t plen = prefix ? strlen(prefix) : 0;
     for (int i = 0; i < s_count; i++) {
-        if (plen == 0 || strncmp(s_nodes[i].name, prefix, plen) == 0)
+        if (node_visible(&s_nodes[i]) &&
+            (plen == 0 || strncmp(s_nodes[i].name, prefix, plen) == 0))
             cb(s_nodes[i].name, 0, ctx);
     }
     return 0;
