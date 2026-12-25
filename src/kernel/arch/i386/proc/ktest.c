@@ -48,6 +48,8 @@
 #include <kernel/wget.h>
 #include <kernel/heap.h>
 #include <kernel/unzip.h>
+#include <kernel/auth.h>
+#include <microhash_ng.h>
 #include <string.h>
 
 /* ---------------------------------------------------------------------------
@@ -1348,6 +1350,61 @@ static void test_surface(void)
     vmm_free_pd(pdB);
     KTEST_ASSERT(pmm_free_count() == fc0);
 
+    /* munmap of a mapped surface drops only that mapping: the frame stays with
+     * the surface and its other holder, and a later unmap is still balanced. */
+    id  = surface_create(8, 8);
+    pdA = vmm_create_pd();
+    pdB = vmm_create_pd();
+    memset(&ta, 0, sizeof ta);
+    memset(&tb, 0, sizeof tb);
+    ta.page_dir = pdA;
+    tb.page_dir = pdB;
+    va_a  = surface_map(id, &ta);
+    va_b  = surface_map(id, &tb);
+    physB = kt_pte_phys(pdB, va_b);
+    KTEST_ASSERT(pmm_ref_count(physB) == 3);            /* surface + two maps */
+    vmm_unmap_and_free(pdA, va_a);                      /* SYS_MUNMAP */
+    KTEST_ASSERT(pmm_ref_count(physB) == 2);
+
+    /* Whatever A maps there next is not the surface's to release. */
+    uint32_t other = pmm_alloc_frame();
+    vmm_map_page(pdA, va_a, other, VMM_FLAG_USER | VMM_FLAG_WRITABLE);
+    KTEST_ASSERT(surface_unmap(id, &ta) == 0);
+    KTEST_ASSERT(kt_pte_phys(pdA, va_a) == other);
+
+    /* fork keeps the surface writable and shared, not copy-on-write. */
+    uint32_t *pdC = vmm_clone_pd_cow(pdB);
+    KTEST_ASSERT(pdC != NULL);
+    uint32_t *ptB = (uint32_t *)(pdB[va_b >> 22] & ~0xFFFu);
+    KTEST_ASSERT((ptB[(va_b >> 12) & 0x3FFu] & (0x2u | VMM_PTE_COW)) == 0x2u);
+    KTEST_ASSERT(kt_pte_phys(pdC, va_b) == physB);
+    KTEST_ASSERT(pmm_ref_count(physB) == 3);
+
+    surface_release_task(&tb);
+    KTEST_ASSERT(surface_destroy(id, task_current()) == 0);
+    KTEST_ASSERT(pmm_ref_count(physB) == 1);            /* the fork child's */
+    vmm_free_pd(pdA);
+    vmm_free_pd(pdB);
+    vmm_free_pd(pdC);
+    KTEST_ASSERT(pmm_free_count() == fc0);
+
+    /* mprotect(PROT_WRITE) on a frame someone else also holds must arm COW,
+     * and only a sole owner gets the write bit directly. */
+    pdA   = vmm_create_pd();
+    other = pmm_alloc_frame();
+    vmm_map_page(pdA, 0x40000000u, other, VMM_FLAG_USER);
+    uint32_t *ptA = (uint32_t *)(pdA[0x40000000u >> 22] & ~0xFFFu);
+    pmm_inc_ref(other);
+    vmm_protect_page(pdA, 0x40000000u, VMM_FLAG_USER | VMM_FLAG_WRITABLE);
+    KTEST_ASSERT((ptA[0] & (0x2u | VMM_PTE_COW)) == VMM_PTE_COW);
+    vmm_protect_page(pdA, 0x40000000u, VMM_FLAG_USER);
+    KTEST_ASSERT((ptA[0] & (0x2u | VMM_PTE_COW)) == 0);
+    pmm_free_frame(other);
+    vmm_protect_page(pdA, 0x40000000u, VMM_FLAG_USER | VMM_FLAG_WRITABLE);
+    KTEST_ASSERT((ptA[0] & (0x2u | VMM_PTE_COW)) == 0x2u);
+    vmm_free_pd(pdA);
+    KTEST_ASSERT(pmm_free_count() == fc0);
+
     /* Bad-arg guards. */
     KTEST_ASSERT(surface_create(0, 8) == -1);
     KTEST_ASSERT(surface_info(-1) == (uint32_t)-1);
@@ -1437,6 +1494,23 @@ static void test_ide_dma(void)
     KTEST_ASSERT(ide_read_sectors((uint8_t)idx, lba, (uint8_t)SECS, readback) == 0);
     KTEST_ASSERT(memcmp(readback, save, bytes) == 0);
 
+    /* Past 128 GiB an LBA28 command drops the top bits and lands on a low
+     * sector.  Straddle the limit, then check the sectors it would alias to. */
+    const uint32_t LIMIT = 0x10000000u;
+    if (drv->size > LIMIT + SECS) {
+        uint32_t hi = LIMIT - SECS / 2u;
+        uint32_t half = bytes / 2u;
+        KTEST_ASSERT(ide_read_sectors((uint8_t)idx, 0, (uint8_t)(SECS / 2u), save) == 0);
+        KTEST_ASSERT(ide_write_sectors((uint8_t)idx, hi, (uint8_t)SECS, pattern) == 0);
+        memset(readback, 0, bytes);
+        KTEST_ASSERT(ide_read_sectors((uint8_t)idx, hi, (uint8_t)SECS, readback) == 0);
+        KTEST_ASSERT(memcmp(readback, pattern, bytes) == 0);
+        KTEST_ASSERT(ide_read_sectors((uint8_t)idx, 0, (uint8_t)(SECS / 2u), readback) == 0);
+        KTEST_ASSERT(memcmp(readback, save, half) == 0);     /* low sectors untouched */
+    } else {
+        Serial_WriteString("[ktest]   ide_dma: disk under 128 GiB, skipping LBA48 check\n");
+    }
+
     kfree(save); kfree(pattern); kfree(readback);
     ktest_summary();
 }
@@ -1448,6 +1522,35 @@ static void test_ide_dma(void)
  * power-of-two blocks, natural alignment (what DMA rings need), real writable
  * backing RAM, exact free-frame accounting, and coalescing on free.
  * ------------------------------------------------------------------------- */
+
+/* No frame may come from the kernel heap: the heap uses its physical range
+ * directly, so a frame there would be shared with live kmalloc blocks.  Drains
+ * the whole pool (IRQs off, a few ms) so that every free frame is seen. */
+static void test_pmm_heap_reserved(void)
+{
+    ktest_begin("pmm_heap", "frame allocator never hands out kernel heap memory");
+
+    uint32_t  max  = pmm_free_count();
+    uint32_t *held = (uint32_t *)kmalloc(max * sizeof(uint32_t));
+    KTEST_ASSERT(held != NULL);
+    if (!held) { ktest_summary(); return; }
+
+    uint32_t n = 0, in_heap = 0;
+    disable_interrupts();
+    while (n < max) {
+        uint32_t f = pmm_alloc_frame();
+        if (f == PMM_ALLOC_ERROR) break;
+        if (f >= HEAP_START && f < HEAP_MAX) in_heap++;
+        held[n++] = f;
+    }
+    for (uint32_t i = 0; i < n; i++) pmm_free_frame(held[i]);
+    enable_interrupts();
+
+    KTEST_ASSERT(n > 0);
+    KTEST_ASSERT(in_heap == 0);
+    kfree(held);
+    ktest_summary();
+}
 
 static void test_buddy(void)
 {
@@ -2646,6 +2749,26 @@ static void test_signal(void)
     KTEST_ASSERT(sig_get_handler(cur, 0) == SIG_DFL);
     KTEST_ASSERT(sig_get_handler(cur, SIG_MAX + 1) == SIG_DFL);
 
+    /* A signal frame is only ever written to / read from the user stack... */
+    KTEST_ASSERT(sig_frame_in_stack(USER_STACK_TOP - sizeof(sigframe_t)) == 1);
+    KTEST_ASSERT(sig_frame_in_stack(USER_STACK_TOP - 4u) == 0);
+    KTEST_ASSERT(sig_frame_in_stack(0xC0300000u) == 0);
+    KTEST_ASSERT(sig_frame_in_stack(0u) == 0);
+    /* ...and sigreturn takes no privilege from it. */
+    {
+        sigframe_t  sf;
+        registers_t r;
+        memset(&sf, 0, sizeof(sf));
+        memset(&r, 0, sizeof(r));
+        sf.saved_cs = 0x08u; sf.saved_ss = 0x10u; sf.saved_ds = 0x10u;
+        sf.saved_eflags = 0xFFFFFFFFu; sf.saved_eip = 0x40000000u;
+        sig_restore_frame(&r, &sf);
+        KTEST_ASSERT(r.cs == 0x1Bu && r.ss == 0x23u && r.ds == 0x23u);
+        KTEST_ASSERT((r.eflags & 0x3000u) == 0);         /* IOPL 0 */
+        KTEST_ASSERT((r.eflags & 0x200u) != 0);          /* IF on  */
+        KTEST_ASSERT(r.eip == 0x40000000u);
+    }
+
     /* sig_send_pid: unknown pid returns -1. */
     KTEST_ASSERT(sig_send_pid(99999, SIGTERM) == -1);
 
@@ -3657,6 +3780,50 @@ static void test_unzip(void)
     ktest_summary();
 }
 
+/* microhash-ng + /etc/shadow.  Regression for the original microhash, which
+ * ignored bytes 16-31 of each block: behind the 16-char salt, any password of
+ * 11 chars or fewer verified against any other. */
+static void test_auth(void)
+{
+    ktest_begin("auth", "microhash-ng vectors + /etc/shadow entries reject wrong passwords");
+
+    /* Upstream golden vectors. */
+    KTEST_ASSERT(microhash_ng((const uint8_t *)"", 0) == 0x6CA97D4E1A59E8ECull);
+    KTEST_ASSERT(microhash_ng((const uint8_t *)"abc", 3) == 0x1351FEBF7FEDB189ull);
+    KTEST_ASSERT(microhash_ng((const uint8_t *)
+        "The quick brown fox jumps over the lazy dog", 43) == 0x5BD8C52E8C1E2175ull);
+
+    /* Every byte of a salt+password-sized input must reach the digest. */
+    uint8_t buf[27];
+    memset(buf, 'x', sizeof(buf));
+    uint64_t ref = microhash_ng(buf, sizeof(buf));
+    int missed = 0;
+    for (size_t i = 0; i < sizeof(buf); i++) {
+        buf[i] ^= 1;
+        if (microhash_ng(buf, sizeof(buf)) == ref) missed++;
+        buf[i] ^= 1;
+    }
+    KTEST_ASSERT(missed == 0);
+    KTEST_ASSERT(microhash_ng(buf, 26) != ref);
+
+    char entry[SHADOW_ENTRY_MAX];
+    size_t n = shadow_format_entry("bob", "pw", entry);
+    KTEST_ASSERT(n == 3 + 1 + 6 + 16 + 1 + 16 + 8);
+    KTEST_ASSERT(strncmp(entry, "bob:$mhng$", 10) == 0);
+    KTEST_ASSERT(shadow_format_entry("", "pw", entry) == 0);
+
+    /* The live CD ships user/user and root/root (iso.sh). */
+    if (!vfs_rootfs_is_disk() && shadow_user_exists("user")) {
+        KTEST_ASSERT(shadow_verify("user", "user") == 0);
+        KTEST_ASSERT(shadow_verify("user", "wrongpw") != 0);
+        KTEST_ASSERT(shadow_verify("user", "") != 0);
+        KTEST_ASSERT(shadow_verify("root", "root") == 0);
+        KTEST_ASSERT(shadow_verify("root", "user") != 0);
+    }
+
+    ktest_summary();
+}
+
 int ktest_run_all(void)
 {
     int total_pass = 0;
@@ -3676,6 +3843,10 @@ int ktest_run_all(void)
 
     test_vt_status_scroll();
     test_vt_ansi();
+    total_pass += ktest_pass_count;
+    total_fail += ktest_fail_count;
+
+    test_auth();
     total_pass += ktest_pass_count;
     total_fail += ktest_fail_count;
 
@@ -3725,6 +3896,10 @@ int ktest_run_all(void)
     total_fail += ktest_fail_count;
 
     test_ide_dma();
+    total_pass += ktest_pass_count;
+    total_fail += ktest_fail_count;
+
+    test_pmm_heap_reserved();
     total_pass += ktest_pass_count;
     total_fail += ktest_fail_count;
 

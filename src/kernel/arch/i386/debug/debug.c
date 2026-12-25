@@ -948,6 +948,34 @@ static void gpf_handler(registers_t *regs)
     kernel_panic("GENERAL PROTECTION FAULT", NULL, NULL, NULL, 0, 0, 0, regs);
 }
 
+/* The remaining CPU exceptions.  In ring 3 these are ordinary program bugs
+ * (a divide by zero, an illegal instruction), so signal the task; in ring 0
+ * they are kernel bugs and panic by name. */
+static void cpu_exception_handler(registers_t *regs)
+{
+    const char *name;
+    int signo = SIGSEGV;
+
+    switch (regs->int_no) {
+    case 0:  name = "DIVIDE ERROR";             signo = SIGFPE; break;
+    case 4:  name = "OVERFLOW";                 break;
+    case 5:  name = "BOUND RANGE EXCEEDED";     break;
+    case 6:  name = "INVALID OPCODE";           signo = SIGILL; break;
+    case 7:  name = "FPU NOT AVAILABLE";        signo = SIGILL; break;
+    case 10: name = "INVALID TSS";              break;
+    case 11: name = "SEGMENT NOT PRESENT";      break;
+    case 12: name = "STACK SEGMENT FAULT";      break;
+    case 16: name = "X87 FLOATING-POINT ERROR"; signo = SIGFPE; break;
+    case 17: name = "ALIGNMENT CHECK";          break;
+    case 19: name = "SIMD FLOATING-POINT ERROR"; signo = SIGFPE; break;
+    default: name = "CPU EXCEPTION";            break;
+    }
+
+    if (kill_userspace_fault(name, signo, regs, 0, 0))
+        return;  /* unreachable -- task_exit is noreturn */
+    kernel_panic(name, NULL, NULL, NULL, 0, 0, 0, regs);
+}
+
 /* COW fault handler (slice 12c, fork+COW).
  *
  * Returns 1 if the fault was a legitimate copy-on-write fault that we
@@ -1094,4 +1122,8 @@ void init_debug_handlers(void)
     register_interrupt_handler(8,  double_fault_handler);
     register_interrupt_handler(13, gpf_handler);
     register_interrupt_handler(14, page_fault_handler);
+
+    static const uint8_t others[] = { 0, 4, 5, 6, 7, 10, 11, 12, 16, 17, 19 };
+    for (unsigned i = 0; i < sizeof(others); i++)
+        register_interrupt_handler(others[i], cpu_exception_handler);
 }

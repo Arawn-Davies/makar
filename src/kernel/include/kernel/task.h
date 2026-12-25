@@ -8,8 +8,10 @@
 #include <kernel/isr.h>      /* registers_t for task_fork */
 #include <kernel/ipc.h>      /* ipc_msg_t + IPC_STATE_* for the IPC fields */
 
-/* Size of the private kernel stack allocated for each task. */
-#define TASK_STACK_SIZE  8192
+/* Size of the private kernel stack allocated for each task.  shell_readline
+ * alone needs ~6.5 KiB (line buffer + completion matches), plus ~2.3 KiB while
+ * completing, and it runs both in the rescue shell and under SYS_READ. */
+#define TASK_STACK_SIZE  16384
 
 /* Maximum number of concurrent tasks (including the idle/kernel task).
  * Baseline runtime load is idle + 4 VT shells = 5; a ring-3 app on every

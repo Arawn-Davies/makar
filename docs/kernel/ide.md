@@ -196,9 +196,9 @@ Sector 0 of drive 0:
 
 ## Limitations
 
-* Only 28-bit LBA is used for read/write.  Drives larger than 128 GiB can be
-  detected (their 64-bit sector count is truncated to 32 bits) but only the
-  first 128 GiB is accessible.
+* Sector numbers are 32-bit, so at most the first 2 TiB of a drive is used.
+  Transfers past 128 GiB use the LBA48 commands; if the drive lacks LBA48 they
+  fail with `-1` instead of wrapping to a low sector.
 * No DMA support.  PIO is slower than DMA for large transfers.
 * No IRQ-driven transfers; the driver busy-waits on status bits.
 * ATAPI is read-only (READ(12)); no ATAPI writing/burning.

@@ -188,5 +188,7 @@ Chosen over newlib / an own-libc / an own dynamic linker.  Plan:
 
 ### Kernel / toolchain
 - [ ] **T35** — Memory management continuation (PMM accounting + reclaim/GC tuning)
+- [x] **T62** — Vendor **microhash-ng** (`vendor/microhash-ng`) in place of the two hand-written microhash ports. The original ignored bytes 16-31 of each block, so with the salt in front any password of 11 characters or fewer was accepted for any other. Shadow entries are now `$mhng$`; old `$mh$` entries are rejected and need a `passwd` reset (`docs/kernel/auth.md`). New `auth` ktest suite.
+- [x] **T63** — Robustness pass. Signal table sized to `MAX_TASKS`; PMM excludes the heap; 16 KiB task stacks (rescue shell peaked at 11.5 KiB of 8); ring 3 can no longer change kernel mappings, return from a signal in ring 0, or panic the box with `#DE`/`#UD`; LBA48 past 128 GiB; `run.sh` requires every requested suite to PASS; closed GUI windows release their surface; `mprotect` can no longer write shared page-cache frames, and `munmap`/`fork`/`execve` on a mapped surface keep its frames alive and shared; `exec` no longer races its child. Tests: `ringtest.elf`, `pmm_heap`, `ide_dma`, `signal`, `gui.elf uitest`.
 - [ ] **T37** — Linux-ification: cut the ~101-syscall surface toward UNIX idioms (device files, ioctl, getdents)
 - [ ] **T36** — Self-hosted i686-makar toolchain → GHCR (parked)

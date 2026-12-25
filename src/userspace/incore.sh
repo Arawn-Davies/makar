@@ -27,6 +27,24 @@ echo INCORE: RUN sigtest
 exec /apps/sigtest.elf
 if [ $? -eq 0 ]; then echo INCORE: PASS sigtest; else echo INCORE: FAIL sigtest; fail=1; fi
 
+# Ring 3 attacking the kernel.  The last three die by signal: 8 SIGFPE, 4 SIGILL,
+# 11 SIGSEGV.
+echo INCORE: RUN ringtest
+exec /apps/ringtest.elf
+if [ $? -eq 0 ]; then echo INCORE: PASS ringtest; else echo INCORE: FAIL ringtest; fail=1; fi
+
+echo INCORE: RUN ringtest-div
+exec /apps/ringtest.elf div
+if [ $? -eq 8 ]; then echo INCORE: PASS ringtest-div; else echo INCORE: FAIL ringtest-div; fail=1; fi
+
+echo INCORE: RUN ringtest-ud
+exec /apps/ringtest.elf ud
+if [ $? -eq 4 ]; then echo INCORE: PASS ringtest-ud; else echo INCORE: FAIL ringtest-ud; fail=1; fi
+
+echo INCORE: RUN ringtest-esp
+exec /apps/ringtest.elf esp
+if [ $? -eq 11 ]; then echo INCORE: PASS ringtest-esp; else echo INCORE: FAIL ringtest-esp; fail=1; fi
+
 echo INCORE: RUN alloctest
 exec /apps/alloctest.elf
 if [ $? -eq 0 ]; then echo INCORE: PASS alloctest; else echo INCORE: FAIL alloctest; fail=1; fi

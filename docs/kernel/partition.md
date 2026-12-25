@@ -223,5 +223,5 @@ After writing, the command re-reads and displays the new partition table.
 - Partition unique GUIDs are generated from `timer_get_ticks()` XOR'd with a
   running seed and per-entry discriminator.  The output is stamped with UUID
   version 4 and variant-1 bits.
-- Only 28-bit LBA is used, matching the current IDE driver; drives larger than
-  128 GiB are unsupported.
+- Sector numbers are 32-bit, matching the IDE driver, so drives are usable up to
+  2 TiB.

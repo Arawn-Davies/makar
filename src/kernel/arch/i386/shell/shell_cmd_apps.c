@@ -128,13 +128,18 @@ void shell_exec_elf(const char *path, int argc, char **argv)
     strncpy(p->path, path, VFS_PATH_MAX - 1);
     p->path[VFS_PATH_MAX - 1] = '\0';
 
+    /* task_create makes the child runnable at once, so hold off the timer until
+     * exec_params is set -- otherwise the child can run first and find NULL. */
+    preempt_disable();
     task_t *t = task_create("exec", exec_task_entry);
+    if (t)
+        t->exec_params = p;
+    preempt_enable();
     if (!t) {
         kfree(p);
         t_writestring("exec: task_create failed (pool full?)\n");
         return;
     }
-    t->exec_params = p;
 
     task_t *self = task_current();
     if (self && self->tty == VTTY_ROOT_SLOT &&

@@ -56,6 +56,7 @@ For cross-subsystem topics, use:
 | [ext2](ext2.md) | ext2 filesystem driver (read + write + mkfs) |
 | [procfs](procfs.md) | Synthetic `/proc` filesystem |
 | [devfs](devfs.md) | Synthetic `/dev` block devices (disks, partitions, CD-ROM) |
+| [auth](auth.md) | Login and the `/etc/shadow` password store |
 | [shell](shell.md) | Kernel command shell, builtins, and script dispatcher |
 
 Networking (the lwIP stack + the four NICs) is covered in

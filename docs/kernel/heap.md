@@ -10,7 +10,7 @@ grand_parent: Reference
 **Source:** `kernel/arch/i386/heap.c`
 
 Implements a simple first-fit linked-list allocator for the kernel heap.
-The heap occupies the virtual address range **8 MiB – 24 MiB** (16 MiB
+The heap occupies the virtual address range **8 MiB – 48 MiB** (40 MiB
 total), immediately above the identity-mapped boot window.
 
 `kmalloc`/`kfree` briefly disable interrupts (`irq_save`/`restore`) around the
@@ -27,7 +27,7 @@ negligible.
 | Constant | Value | Description |
 |---|---|---|
 | `HEAP_START` | `0x800000` (8 MiB) | First byte of the heap virtual address range. |
-| `HEAP_MAX` | `0x1800000` (24 MiB) | Exclusive upper bound of the heap (16 MiB heap). |
+| `HEAP_MAX` | `0x3000000` (48 MiB) | Exclusive upper bound of the heap (40 MiB heap). `pmm_init` keeps this range out of the frame pool. |
 
 ---
 
@@ -62,7 +62,7 @@ void heap_init(void);
 ```
 
 1. Call `paging_map_region(HEAP_START, HEAP_MAX - HEAP_START)` to identity-map
-   the full 16 MiB heap region.
+   the full 40 MiB heap region.
 2. Place a single large free block covering the entire region.
 
 Must be called after `paging_init()` and before any call to `kmalloc` or

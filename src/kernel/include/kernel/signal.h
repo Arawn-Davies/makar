@@ -120,6 +120,14 @@ typedef struct sigframe {
 
 struct registers;
 
+/* True if a sigframe at `base` lies wholly inside the user stack. */
+int sig_frame_in_stack(uint32_t base);
+
+/* SYS_SIGRETURN: load the interrupted state from a sigframe.  The frame is
+ * user-writable, so privileged EFLAGS bits and the segment selectors are
+ * forced to safe values rather than copied. */
+void sig_restore_frame(struct registers *regs, const sigframe_t *sf);
+
 /* Called from isr.c at the end of every interrupt dispatch.  No-op
  * unless the interrupted frame is ring 3, the calling task has an
  * unmasked pending signal, and that signal has a non-default

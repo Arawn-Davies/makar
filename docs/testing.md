@@ -103,6 +103,8 @@ Runs core userspace binaries and checks their exit status:
 - `forktest`
 - `execvetest`
 - `sigtest`
+- `ringtest` (ring 3 attacking the kernel: bad `munmap`/`mprotect`/`mmap`/`brk`
+  ranges, a tampered sigframe, `#DE`, `#UD`, a signal with a kernel `ESP`)
 - `alloctest`
 - `ktest_uspace`
 

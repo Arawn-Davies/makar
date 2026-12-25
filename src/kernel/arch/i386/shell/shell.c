@@ -1431,7 +1431,9 @@ void shell_login_loop(void)
  */
 void shell_run(void)
 {
-    char  buf[SHELL_MAX_INPUT];
+    /* static: only one in-kernel shell ever runs, and 4 KiB is a large slice
+     * of the kernel stack to hold across every command. */
+    static char buf[SHELL_MAX_INPUT];
     char *argv[SHELL_MAX_ARGS];
 
     int slot = shell_enter_slot(0);   /* 0 = no loading screen */

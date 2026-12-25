@@ -453,6 +453,7 @@ _run_qemu_interactive() {
 # Uses makar-test.iso (test_mode menuentry, zero GRUB timeout) so QEMU
 # boots straight into ktest_run_all().  Exits via isa-debug-exit when the
 # kernel finishes, or via -no-reboot on panic/triple-fault.
+# Args: the suites that must report PASS (see _check_ktest).
 _run_ktest() {
     echo "==> Running ktest suite (headless QEMU)..."
     local _qemu _iso
@@ -498,7 +499,8 @@ _run_ktest() {
     # skips cleanly if the disk is absent, so a stale/missing image is harmless.
     local _scratch="$REPO_ROOT/ktest-scratch.img"
     rm -f "$_scratch"
-    truncate -s 16M "$_scratch" 2>/dev/null || dd if=/dev/zero of="$_scratch" bs=1M count=16 2>/dev/null
+    # Sparse, and just over 128 GiB so the ide_dma test can cross the LBA28 limit.
+    truncate -s 129G "$_scratch" 2>/dev/null || dd if=/dev/zero of="$_scratch" bs=1M count=16 2>/dev/null
 
     if [ -n "$_qemu" ]; then
         # shellcheck disable=SC2086
@@ -534,9 +536,13 @@ _run_ktest() {
                  $QEMU_ACCEL \
                  2>/dev/null </dev/null | tee /work/ktest.log || true'
     fi
-    _check_ktest
+    rm -f "$_scratch"      # sparse here, but 129 GiB to anything that copies the tree
+    _check_ktest "$@"
 }
 
+# Args: the suites this run was meant to execute (ktest incore libc-tcc
+# shell-smoke gui-smoke nettest).  Every one must report PASS: a suite that
+# hangs or never starts prints no marker, and that has to fail the run.
 _check_ktest() {
     # Echo the per-test transcript so CI logs surface every group / PASS /
     # FAIL line instead of just the overall verdict.  The kernel emits
@@ -607,19 +613,30 @@ _check_ktest() {
         gui_status=fail
     fi
 
-    # Any explicit FAIL is fatal.  Otherwise accept any combination
-    # where at least one suite passed -- so focused `gui libc` /
-    # `gui smoke` / `guismoke` runs don't trip the "ktest TIMEOUT" branch.
-    # Only the all-unknown case is treated as a real failure (no marker on
-    # serial usually means kernel hung or QEMU never booted).
-    case "$ktest_status:$incore_status:$libc_status:$smoke_status:$gui_status:$net_status" in
-        *fail*)
-            echo "==> FAILED ktest=$ktest_status incore=$incore_status libc=$libc_status smoke=$smoke_status gui=$gui_status net=$net_status -- see ktest.log"; exit 1 ;;
-        unknown:unknown:unknown:unknown:unknown:unknown)
-            echo "==> ktest: TIMEOUT or no result on serial - see ktest.log"; exit 1 ;;
-        *)
-            echo "==> PASSED ktest=$ktest_status incore=$incore_status libc=$libc_status smoke=$smoke_status gui=$gui_status net=$net_status" ;;
+    local _summary="ktest=$ktest_status incore=$incore_status libc=$libc_status smoke=$smoke_status gui=$gui_status net=$net_status"
+    local _s _st _missing=""
+    for _s in "$@"; do
+        case "$_s" in
+            ktest)       _st=$ktest_status ;;
+            incore)      _st=$incore_status ;;
+            libc-tcc)    _st=$libc_status ;;
+            shell-smoke) _st=$smoke_status ;;
+            gui-smoke)   _st=$gui_status ;;
+            nettest)     _st=$net_status ;;
+            *)           _st=unknown ;;
+        esac
+        [ "$_st" = pass ] || _missing="$_missing $_s"
+    done
+
+    case "$_summary" in
+        *=fail*)
+            echo "==> FAILED $_summary -- see ktest.log"; exit 1 ;;
     esac
+    if [ $# -eq 0 ] || [ -n "$_missing" ]; then
+        echo "==> FAILED: no result from:${_missing:- (no suites requested)} (hang or crash?) $_summary -- see ktest.log"
+        exit 1
+    fi
+    echo "==> PASSED $_summary"
 }
 
 # Create a minimal 32 MiB FAT32 disk image for the ISO GDB test.
@@ -945,7 +962,7 @@ case "$MODE" in
 # covered separately by `./run.sh kbtest` (in-guest key injection).
 "iso test")
     _build_iso "CFLAGS='-O0 -g3' TEST_ISO=1"
-    _run_ktest
+    _run_ktest ktest incore libc-tcc shell-smoke gui-smoke
     _run_gdb_iso_test
     echo "==> All ISO tests PASSED."
     ;;
@@ -1030,7 +1047,7 @@ case "$MODE" in
 # Incremental build of makar-test.iso (ktest suite only), then run headless.
 ktest)
     _build_iso "TEST_CMDLINE='test_mode test=ktest' CFLAGS='-O0 -g3' TEST_ISO=1"
-    _run_ktest
+    _run_ktest ktest
     ;;
 
 # ── guismoke ───────────────────────────────────────────────────────────────────
@@ -1041,7 +1058,7 @@ ktest)
 # screendump).  Used by the gui-headless CI job.
 guismoke|gui-smoke)
     _build_iso "TEST_CMDLINE='test_mode test=gui-smoke' CFLAGS='-O0 -g3' TEST_ISO=1"
-    _run_ktest
+    _run_ktest gui-smoke
     ;;
 
 # Networking test section only, run headless against the selected NIC.
@@ -1050,7 +1067,7 @@ guismoke|gui-smoke)
 # the same net suites per backend by swapping the QEMU -device.
 nettest)
     _build_iso "TEST_CMDLINE='test_mode test=nettest' CFLAGS='-O0 -g3' TEST_ISO=1"
-    _run_ktest
+    _run_ktest nettest
     ;;
 
 # ── kbtest ───────────────────────────────────────────────────────────────────
@@ -1112,7 +1129,11 @@ nettest)
         -netdev user,id=n0,guestfwd=tcp:10.0.2.100:1234-cmd:$REPO_ROOT/tests/lwip_guestfwd.sh \
         -device virtio-net-pci,netdev=n0,disable-modern=on,disable-legacy=off,vectors=0 \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 || true
-    _check_ktest
+    if [ "$TEST_SUITE" = "all" ]; then
+        _check_ktest ktest incore libc-tcc shell-smoke gui-smoke
+    else
+        _check_ktest "$TEST_SUITE"
+    fi
     ;;
 
 # Incremental build, then run ktest in a visible QEMU window.  Requires
@@ -1141,7 +1162,7 @@ nettest)
     wait "$QPID" 2>/dev/null || true
     kill "$WPID" 2>/dev/null || true
     wait "$WPID" 2>/dev/null || true
-    _check_ktest
+    _check_ktest ktest
     ;;
 
 # ── clean ─────────────────────────────────────────────────────────────────────

@@ -1,4 +1,5 @@
 #include <kernel/pmm.h>
+#include <kernel/heap.h>
 #include <kernel/tty.h>
 #include <kernel/serial.h>
 #include <string.h>
@@ -173,9 +174,13 @@ void pmm_init(uint32_t magic, multiboot2_info_t *mbi)
 
 	/* Reserved frames the bootloader-available map must not hand out: the
 	 * null page (guards NULL derefs) and the whole kernel image, which on
-	 * this build includes mem_map[] itself (static BSS below _kernel_end). */
+	 * this build includes mem_map[] itself (static BSS below _kernel_end), and
+	 * the kernel heap, which uses its physical range directly (identity-mapped)
+	 * rather than allocating frames for it. */
 	uint32_t kstart = 0x100000 / PMM_FRAME_SIZE;
 	uint32_t kend   = ((uint32_t)&_kernel_phys_end + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
+	uint32_t hstart = HEAP_START / PMM_FRAME_SIZE;
+	uint32_t hend   = HEAP_MAX / PMM_FRAME_SIZE;
 
 	/* Free every usable frame within the managed window into the buddy pool.
 	 * Ascending order lets even/odd pairs coalesce as we go. */
@@ -195,8 +200,9 @@ void pmm_init(uint32_t magic, multiboot2_info_t *mbi)
 				uint32_t f = (uint32_t)(addr / PMM_FRAME_SIZE);
 				if (f >= PMM_MAX_FRAMES)
 					break;                 /* past the 256 MiB window */
-				if (f == 0 || (f >= kstart && f < kend))
-					continue;              /* null page / kernel image */
+				if (f == 0 || (f >= kstart && f < kend) ||
+				    (f >= hstart && f < hend))
+					continue;              /* null page / kernel image / heap */
 				if (f + 1 > s_max_frames)
 					s_max_frames = f + 1;
 				buddy_free(f, 0);

@@ -9,7 +9,9 @@
  *
  * Reference model: a surface is alive while `creator != NULL` (the creating
  * task still holds it) OR at least one map slot is in use.  When neither holds,
- * its frames are returned to the PMM and the slot is freed.  All mutation runs
+ * the surface drops its own reference to its frames and frees the slot.  Every
+ * mapping holds a frame reference of its own, so a task may munmap() its
+ * mapping, fork or execve without freeing pages others use.  All mutation runs
  * under a brief cli/sti so a PIT preemption can't interleave the find-free-slot
  * / claim steps (same hazard vtty_register guards against).
  */
@@ -57,6 +59,18 @@ static void surface_gc(surface_t *s)
     for (int i = 0; i < s->npages; i++)
         if (s->phys[i]) pmm_free_frame(s->phys[i]);
     memset(s, 0, sizeof(*s));
+}
+
+/* Drop `t`'s mapping of the first `n` pages at `base`.  A page the task has
+ * since munmap'd or replaced is no longer ours, so leave it alone. */
+static void surface_drop_pages(surface_t *s, task_t *t, uint32_t base, int n)
+{
+    if (!t->page_dir) return;
+    for (int p = 0; p < n; p++) {
+        uint32_t va = base + ((uint32_t)p << 12);
+        if (vmm_get_frame(t->page_dir, va) == s->phys[p])
+            vmm_unmap_and_free(t->page_dir, va);
+    }
 }
 
 int surface_create(int w, int h)
@@ -116,9 +130,17 @@ uint32_t surface_map(int id, task_t *t)
         return 0;
     }
 
-    for (int i = 0; i < s->npages; i++)
-        vmm_map_page(t->page_dir, base + ((uint32_t)i << 12), s->phys[i],
-                     VMM_FLAG_USER | VMM_FLAG_WRITABLE);
+    for (int i = 0; i < s->npages; i++) {
+        uint32_t va = base + ((uint32_t)i << 12);
+        vmm_map_page(t->page_dir, va, s->phys[i],
+                     VMM_FLAG_USER | VMM_FLAG_WRITABLE | VMM_PTE_SHARED);
+        if (vmm_get_frame(t->page_dir, va) != s->phys[i]) {  /* no page table: OOM */
+            surface_drop_pages(s, t, base, i);
+            irq_restore(flags);
+            return 0;
+        }
+        pmm_inc_ref(s->phys[i]);
+    }
 
     t->mmap_next      = base + ((uint32_t)s->npages << 12);
     s->map[slot].task = t;
@@ -158,13 +180,7 @@ int surface_unmap(int id, task_t *t)
     int rc = -1;
     for (int m = 0; m < SURFACE_MAP_SLOTS; m++) {
         if (s->map[m].task != t) continue;
-        /* Clear the PTEs first so the frames are no longer reachable from t
-         * before we (maybe) free them -- same ordering surface_release_task
-         * relies on to avoid a double free. */
-        if (t->page_dir)
-            for (int p = 0; p < s->npages; p++)
-                vmm_unmap_page(t->page_dir,
-                               s->map[m].base_va + ((uint32_t)p << 12));
+        surface_drop_pages(s, t, s->map[m].base_va, s->npages);
         s->map[m].task = NULL;
         s->map[m].base_va = 0;
         rc = 0;
@@ -187,12 +203,7 @@ void surface_release_task(task_t *t)
 
         for (int m = 0; m < SURFACE_MAP_SLOTS; m++) {
             if (s->map[m].task != t) continue;
-            /* Clear the PTEs in the dying task's PD so vmm_free_pd() won't free
-             * the shared frames out from under any other holder. */
-            if (t->page_dir)
-                for (int p = 0; p < s->npages; p++)
-                    vmm_unmap_page(t->page_dir,
-                                   s->map[m].base_va + ((uint32_t)p << 12));
+            surface_drop_pages(s, t, s->map[m].base_va, s->npages);
             s->map[m].task = NULL;
             s->map[m].base_va = 0;
         }

@@ -1,14 +1,17 @@
-/* shadow.c - /etc/shadow password database: salted microhash storage.
+/* shadow.c - /etc/shadow password database: salted microhash-ng storage.
  *
  * File format (one entry per line):
- *   username:$mh$<16-hex-salt>$<16-hex-hash>:::::::
+ *   username:$mhng$<16-hex-salt>$<16-hex-hash>:::::::
  *
- * Salt: 8 bytes of entropy (PIT ticks XOR RTC unix time), hex-encoded.
- * Hash: microhash_u64(salt_bytes[8] ++ password_bytes), hex-encoded 16 chars.
+ * Salt: PIT ticks + RTC unix time, hashed and hex-encoded.
+ * Hash: microhash-ng(salt_hex[16] ++ password), hex-encoded 16 chars.
  *
- * microhash is non-cryptographic (see auth.h).  The salt ensures two users
- * with the same password don't share a hash entry, which is the primary goal
- * for a hobby OS.  Use with a strong hash if you ever run this on real HW.
+ * Entries tagged $mh$ (original microhash) are rejected, not migrated: that
+ * hash ignored bytes 16-31 of each block, so with the 16-char salt in front
+ * every password of 11 chars or fewer produced the same digest.
+ *
+ * microhash-ng fixes that but is still fast and non-cryptographic, so a leaked
+ * shadow file is cheap to brute-force.  See docs/kernel/auth.md.
  *
  * First-boot: if /etc/shadow is missing, shadow_verify("root","") succeeds
  * (no-auth mode) so the login screen stays accessible before any password
@@ -25,13 +28,14 @@
 
 #define SHADOW_PATH  "/etc/shadow"
 #define SHADOW_MAX   4096       /* max file size we'll read/write */
-#define LINE_MAX     256
-#define SALT_BYTES   8          /* 64 bits of entropy → 16 hex chars */
+#define SHADOW_TAG   "$mhng$"
+#define SHADOW_TAG_LEN 6
+#define PASSWORD_MAX 256        /* bytes hashed; the prompts cap input below this */
 
 /* -------------------------------------------------------------------------
  * Salt generation
  * -------------------------------------------------------------------------
- * XOR PIT tick counter with RTC unix seconds, then microhash the 8-byte
+ * XOR PIT tick counter with RTC unix seconds, then microhash-ng the 8-byte
  * concatenation to spread the bits further.  Result is 8 bytes → 16 hex.
  */
 static void generate_salt(char salt_hex[17])
@@ -52,29 +56,22 @@ static void generate_salt(char salt_hex[17])
     seed[7] = (uint8_t)(rtcsec >> 24);
 
     /* Hash the seed itself to improve distribution */
-    uint64_t h = microhash_u64(seed, 8);
-    static const char hex[] = "0123456789abcdef";
-    for (int i = 0; i < 16; i++)
-        salt_hex[i] = hex[(h >> (60 - i * 4)) & 0xFu];
-    salt_hex[16] = '\0';
+    microhash_ng_hex16(seed, 8, salt_hex);
 }
 
 /* -------------------------------------------------------------------------
- * Hash: microhash_u64(salt_hex[16] ++ password)
+ * Hash: microhash-ng(salt_hex[16] ++ password)
  * -------------------------------------------------------------------------*/
 static void compute_hash(const char salt_hex[16], const char *password,
                          char hash_hex[17])
 {
     /* Concatenate salt hex string + password bytes into one buffer */
     size_t plen = strlen(password);
-    size_t total = 16 + plen;
-    /* Stack-safe: passwords are bounded in practice; 16+256 is fine. */
-    if (total > 1024) total = 1024;
-    uint8_t buf[1024];
+    if (plen > PASSWORD_MAX) plen = PASSWORD_MAX;
+    uint8_t buf[16 + PASSWORD_MAX];
     for (int i = 0; i < 16; i++) buf[i] = (uint8_t)salt_hex[i];
-    for (size_t i = 0; i < plen && 16 + i < total; i++)
-        buf[16 + i] = (uint8_t)password[i];
-    microhash_hex16(buf, total, hash_hex);
+    for (size_t i = 0; i < plen; i++) buf[16 + i] = (uint8_t)password[i];
+    microhash_ng_hex16(buf, 16 + plen, hash_hex);
 }
 
 /* -------------------------------------------------------------------------
@@ -99,12 +96,11 @@ static int shadow_find(const char *username, char salt[17], char stored[17])
         char saved = *end;
         *end = '\0';
 
-        /* Match: "username:$mh$<salt16>$<hash16>:::::::..." */
+        /* Match: "username:$mhng$<salt16>$<hash16>:::::::..." */
         if (strncmp(line, username, ulen) == 0 && line[ulen] == ':') {
             char *p = line + ulen + 1;
-            /* Expect $mh$ prefix */
-            if (p[0] == '$' && p[1] == 'm' && p[2] == 'h' && p[3] == '$') {
-                p += 4;
+            if (strncmp(p, SHADOW_TAG, SHADOW_TAG_LEN) == 0) {
+                p += SHADOW_TAG_LEN;
                 for (int i = 0; i < 16; i++) salt[i] = p[i];
                 salt[16] = '\0';
                 p += 16;
@@ -154,31 +150,34 @@ int shadow_verify(const char *username, const char *password)
     return (strncmp(computed, stored, 16) == 0) ? 0 : -1;
 }
 
-int shadow_set_password(const char *username, const char *password)
+size_t shadow_format_entry(const char *username, const char *password,
+                           char out[SHADOW_ENTRY_MAX])
 {
-    char salt[17];
-    generate_salt(salt);
+    size_t ulen = strlen(username);
+    if (ulen == 0 || ulen > 64) return 0;
 
-    char hash[17];
+    char salt[17], hash[17];
+    generate_salt(salt);
     compute_hash(salt, password, hash);
 
-    /* Build the new entry line */
-    /* "username:$mh$<salt16>$<hash16>::::::\n" */
-    char entry[LINE_MAX];
-    size_t ulen = strlen(username);
-    if (ulen > 64) return -1;
     size_t pos = 0;
-    for (size_t i = 0; i < ulen; i++) entry[pos++] = username[i];
-    entry[pos++] = ':';
-    entry[pos++] = '$'; entry[pos++] = 'm'; entry[pos++] = 'h'; entry[pos++] = '$';
-    for (int i = 0; i < 16; i++) entry[pos++] = salt[i];
-    entry[pos++] = '$';
-    for (int i = 0; i < 16; i++) entry[pos++] = hash[i];
+    for (size_t i = 0; i < ulen; i++) out[pos++] = username[i];
+    out[pos++] = ':';
+    for (const char *t = SHADOW_TAG; *t; t++) out[pos++] = *t;
+    for (int i = 0; i < 16; i++) out[pos++] = salt[i];
+    out[pos++] = '$';
+    for (int i = 0; i < 16; i++) out[pos++] = hash[i];
     /* Remaining fields are empty (passwd/shadow compat padding) */
-    const char *tail = ":::::::";
-    for (size_t i = 0; tail[i]; i++) entry[pos++] = tail[i];
-    entry[pos++] = '\n';
-    entry[pos] = '\0';
+    for (const char *t = ":::::::\n"; *t; t++) out[pos++] = *t;
+    out[pos] = '\0';
+    return pos;
+}
+
+int shadow_set_password(const char *username, const char *password)
+{
+    char entry[SHADOW_ENTRY_MAX];
+    size_t pos = shadow_format_entry(username, password, entry);
+    if (pos == 0) return -1;
 
     /* Read existing file, remove old entry for this user, append new one */
     static char fbuf[SHADOW_MAX];

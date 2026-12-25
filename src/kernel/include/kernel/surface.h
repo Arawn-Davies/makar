@@ -16,9 +16,9 @@
  * Lifetime is reference-counted: a surface stays alive while its creator ref
  * is held OR any task still has it mapped.  surface_release_task() is called
  * from the task-teardown path to drop a dying task's mappings (and creator
- * ref) and reclaim the frames once nobody holds them.  Critically it unmaps
- * the surface pages from the dying task's page directory *before*
- * vmm_free_pd() walks it, so the shared frames are never double-freed.
+ * ref) and reclaim the frames once nobody holds them; execve does the same.
+ * Each mapping also holds its own reference on every frame, so munmap(), fork
+ * and page-directory teardown can only ever release that mapping's share.
  */
 
 /* 256 pages * 4 KiB = 1 MiB — covers doom's 640x400x4 (~250 pages). */

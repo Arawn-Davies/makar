@@ -35,7 +35,7 @@ DOOM_CFLAGS=$(CFLAGS) -I$(DOOM_DIR) -include stddef.h -Wno-unused \
 DESTDIR?=
 ISODIR?=$(CURDIR)/../../isodir
 
-PROGS=hello.elf help.elf calc.elf vix.elf diskinfo.elf lspci.elf maknetcfg.elf kbtester.elf mouseprobe.elf about.elf makbox.elf makmux.elf statusbar.elf sigtest.elf maktop.elf clock.elf lines.elf forktest.elf execvetest.elf fdisk.elf cfdisk.elf basic.elf filetest.elf alloctest.elf sh.elf ar.elf microhash.elf sha256.elf md5.elf wget.elf linx.elf tar.elf ktest_uspace.elf gui.elf doom.elf files.elf mxterm.elf mxedit.elf mxfiles.elf mxtasks.elf mxabout.elf mxclock.elf mxcalc.elf mxnet.elf mxdisk.elf mximg.elf mxinstall.elf mxdisplay.elf mxsettings.elf mxdoom.elf mxweb.elf
+PROGS=hello.elf help.elf calc.elf vix.elf diskinfo.elf lspci.elf maknetcfg.elf kbtester.elf mouseprobe.elf about.elf makbox.elf makmux.elf statusbar.elf sigtest.elf ringtest.elf maktop.elf clock.elf lines.elf forktest.elf execvetest.elf fdisk.elf cfdisk.elf basic.elf filetest.elf alloctest.elf sh.elf ar.elf microhash.elf sha256.elf md5.elf wget.elf linx.elf tar.elf ktest_uspace.elf gui.elf doom.elf files.elf mxterm.elf mxedit.elf mxfiles.elf mxtasks.elf mxabout.elf mxclock.elf mxcalc.elf mxnet.elf mxdisk.elf mximg.elf mxinstall.elf mxdisplay.elf mxsettings.elf mxdoom.elf mxweb.elf
 
 # libc.a -- single archive of the userspace shim (malloc + FILE* stdio +
 # setjmp/longjmp + string/memory helpers).  Shipped under /usr/lib on the
@@ -95,6 +95,9 @@ calc.elf: crt0.o calc.o
 
 sh.elf: crt0.o sh.o
 	$(LD) $(LDFLAGS) -o $@ $^
+
+microhash.o: microhash.c
+	$(CC) $(CFLAGS) -I../../vendor/microhash-ng -c -o $@ $<
 
 microhash.elf: crt0.o microhash.o
 	$(LD) $(LDFLAGS) -o $@ $^
@@ -217,6 +220,9 @@ mouseprobe.elf: crt0.o mouseprobe.o
 	$(LD) $(LDFLAGS) -o $@ $^
 
 about.elf: crt0.o about.o
+	$(LD) $(LDFLAGS) -o $@ $^
+
+ringtest.elf: crt0.o ringtest.o
 	$(LD) $(LDFLAGS) -o $@ $^
 
 sigtest.elf: crt0.o sigtest.o

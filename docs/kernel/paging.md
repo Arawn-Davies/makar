@@ -145,6 +145,11 @@ PTE is read-only. The fault path checks:
 - the PTE has `VMM_PTE_COW`;
 - the access belongs to a user mapping that the COW resolver understands.
 
+`mprotect(PROT_WRITE)` on a frame with other holders (a page-cache page, say)
+arms the same mechanism instead of making the shared frame writable. Mapped
+surfaces are the exception: they carry `VMM_PTE_SHARED` (`0x400`) and `fork()`
+leaves them writable in both processes.
+
 If the frame refcount is 1, the resolver can clear the COW bit and restore
 writability in place. If the refcount is greater than 1, it allocates a fresh
 frame, copies the old page, maps the fresh frame writable for the faulting

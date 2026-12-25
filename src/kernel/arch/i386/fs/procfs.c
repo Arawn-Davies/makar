@@ -262,21 +262,21 @@ static void render_meminfo(pf_writer_t *w)
     uint32_t used_frames  = (total_frames > free_frames)
                              ? (total_frames - free_frames) : 0u;
 
-    size_t heap_total = (size_t)(0x1800000u - 0x800000u); /* HEAP_MAX-HEAP_START */
+    size_t heap_total = (size_t)(HEAP_MAX - HEAP_START);
     size_t heap_u     = heap_used();
     size_t heap_f     = heap_free();
 
     /* The kernel image (everything from 0 up to _kernel_end: BIOS low memory
      * + the loaded kernel) and the heap live outside the PMM-managed frame
      * pool, so neither shows up in used_frames.  Count both as used (and add
-     * the kernel image into the total) so MemUsed reflects the real working
+     * both into the total) so MemUsed reflects the real working
      * set instead of sitting near zero on a freshly booted 32 MiB system --
      * this is what maktop and the statusbar mem widget display. */
     /* Higher-half kernel: _kernel_phys_end is the physical end of the image. */
     extern uint32_t _kernel_phys_end;
     uint32_t kernel_kb    = (uint32_t)&_kernel_phys_end / 1024u;
     uint32_t heap_used_kb = (uint32_t)(heap_u / 1024u);
-    uint32_t total_kb = total_frames * 4u + kernel_kb;
+    uint32_t total_kb = total_frames * 4u + kernel_kb + (uint32_t)(heap_total / 1024u);
     uint32_t used_kb  = used_frames  * 4u + heap_used_kb + kernel_kb;
     uint32_t free_kb  = (total_kb > used_kb) ? (total_kb - used_kb) : 0u;
 
