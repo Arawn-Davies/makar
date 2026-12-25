@@ -103,10 +103,11 @@ void execve_lock(void)
     int me = t ? t->pid : -2;
     for (;;) {
         uint32_t fl = elf_irq_save();
-        if (s_execve_owner == -1 || s_execve_owner == me) { s_execve_owner = me; elf_irq_restore(fl); return; }
-        /* A holder killed while it waited for the disk never unlocks. */
-        task_t *o = task_by_pid(s_execve_owner);
-        if (!o || o->state == TASK_ZOMBIE) s_execve_owner = -1;
+        if (s_execve_owner == -1) {
+            s_execve_owner = me;
+            task_lock_taken();
+        }
+        if (s_execve_owner == me) { elf_irq_restore(fl); return; }
         elf_irq_restore(fl);
         task_yield();
     }
@@ -116,7 +117,10 @@ void execve_unlock(void)
     task_t *t = task_current();
     int me = t ? t->pid : -2;
     uint32_t fl = elf_irq_save();
-    if (s_execve_owner == me) s_execve_owner = -1;   /* no-op if we never held it */
+    if (s_execve_owner == me) {                      /* no-op if we never held it */
+        s_execve_owner = -1;
+        task_lock_released();
+    }
     elf_irq_restore(fl);
 }
 

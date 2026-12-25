@@ -225,7 +225,7 @@ sig_handler_t sig_get_handler(struct task *t, int signo)
 
 void sig_deliver(struct task *t)
 {
-    if (!t || t->state == TASK_DEAD)
+    if (!t || t->state == TASK_DEAD || t->locks_held)
         return;
 
     if (t->alarm_at && (int32_t)(timer_get_ticks() - t->alarm_at) >= 0) {

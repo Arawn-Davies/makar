@@ -386,6 +386,7 @@ void vfs_fs_lock(void)
         uint32_t fl = fs_irq_save();
         if (s_fs_owner == -1 || s_fs_owner == me) {
             s_fs_owner = me; s_fs_depth++;
+            task_lock_taken();
             fs_irq_restore(fl);
             return;
         }
@@ -396,7 +397,10 @@ void vfs_fs_lock(void)
 void vfs_fs_unlock(void)
 {
     uint32_t fl = fs_irq_save();
-    if (s_fs_depth > 0 && --s_fs_depth == 0) s_fs_owner = -1;
+    if (s_fs_depth > 0) {
+        if (--s_fs_depth == 0) s_fs_owner = -1;
+        task_lock_released();
+    }
     fs_irq_restore(fl);
 }
 

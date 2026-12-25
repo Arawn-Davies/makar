@@ -46,7 +46,12 @@ void net_lock(void)
 {
     for (;;) {
         uint32_t f = net_irq_save();
-        if (!s_net_busy) { s_net_busy = 1; net_irq_restore(f); return; }
+        if (!s_net_busy) {
+            s_net_busy = 1;
+            task_lock_taken();
+            net_irq_restore(f);
+            return;
+        }
         net_irq_restore(f);
         task_yield();
     }
@@ -55,6 +60,7 @@ void net_unlock(void)
 {
     uint32_t f = net_irq_save();
     s_net_busy = 0;
+    task_lock_released();
     net_irq_restore(f);
 }
 

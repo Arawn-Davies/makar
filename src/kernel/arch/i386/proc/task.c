@@ -66,6 +66,9 @@ void preempt_enable(void)
     if (__atomic_load_n(&s_preempt_count, __ATOMIC_SEQ_CST) > 0)
         __atomic_sub_fetch(&s_preempt_count, 1, __ATOMIC_SEQ_CST);
 }
+void task_lock_taken(void)    { if (current_task) current_task->locks_held++; }
+void task_lock_released(void) { if (current_task) current_task->locks_held--; }
+
 /* The timer may yield only when no section has asked to stay atomic and the
  * scheduler isn't already mid-switch.  Independent of g_preempt_enabled: in the
  * legacy mode the timer still preempts ring-3 between syscalls as before. */
@@ -284,6 +287,7 @@ task_t *task_create(const char *name, void (*entry)(void))
     memset(&t->cred, 0, sizeof(t->cred));      /* root */
     ipc_task_init(t);   /* reset IPC state (covers reused slots too) */
     t->kticks      = 0;
+    t->locks_held  = 0;
     t->unkillable  = 0;     /* default: ordinary task, no protection   */
     t->fb_touched  = 0;     /* clean slate even when reclaiming a DEAD slot
                              * whose prior occupant ran a fullscreen ELF;
@@ -425,6 +429,7 @@ task_t *task_fork(registers_t *parent_regs)
     t->exit_status = 0;
     t->exit_signo  = 0;
     t->kticks      = 0;
+    t->locks_held  = 0;
     t->unkillable  = 0;
     /* A freshly forked child has drawn nothing yet, so it must NOT inherit the
      * parent's fb_touched: when a parent reaps a child, SYS_WAIT4 repaints the

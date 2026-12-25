@@ -2926,6 +2926,48 @@ static uint32_t file_sum(const char *path, uint8_t *buf, uint32_t size)
     return h;
 }
 
+static volatile int hold_step;
+
+static void test_lock_holder(void)
+{
+    vfs_fs_lock();
+    hold_step = 1;
+    while (hold_step == 1)
+        task_yield();
+    vfs_fs_unlock();
+    for (;;)
+        task_yield();
+}
+
+/* A task killed while it holds a lock must release it before it ends. */
+static void test_kill_lock_holder(void)
+{
+    ktest_begin("kill_lock_holder", "SIGKILL waits until the task has released the disk lock");
+
+    hold_step = 0;
+    task_t *t = task_create("lock_holder", test_lock_holder);
+    KTEST_ASSERT(t != NULL);
+    if (!t) { ktest_summary(); return; }
+    for (int i = 0; i < 256 && !hold_step; i++)
+        task_yield();
+    KTEST_ASSERT(hold_step == 1);
+
+    sig_send(t, SIGKILL);
+    for (int i = 0; i < 16; i++)
+        task_yield();
+    int early = t->state == TASK_DEAD;
+    KTEST_ASSERT(!early);
+    if (!early) {                       /* else the lock is lost: don't wait for it */
+        hold_step = 2;
+        for (int i = 0; i < 256 && t->state != TASK_DEAD; i++)
+            task_yield();
+        KTEST_ASSERT(t->state == TASK_DEAD);
+        vfs_fs_lock();
+        vfs_fs_unlock();
+    }
+    ktest_summary();
+}
+
 static void test_disk_sharing(void)
 {
     ktest_begin("disk_sharing", "file reads stay intact while another task uses the disk");
@@ -4037,6 +4079,10 @@ int ktest_run_all(void)
     total_pass += ktest_pass_count;
     total_fail += ktest_fail_count;
 
+    test_kill_lock_holder();
+    total_pass += ktest_pass_count;
+    total_fail += ktest_fail_count;
+
     test_disk_sharing();
     total_pass += ktest_pass_count;
     total_fail += ktest_fail_count;
@@ -4207,6 +4253,7 @@ void ktest_bg_task(void)
     RUN(test_fd_table);
     RUN(test_signal);
     RUN(test_preempt);
+    RUN(test_kill_lock_holder);
     RUN(test_disk_sharing);
     RUN(test_gdt);
     RUN(test_ring3_prereqs);

@@ -126,6 +126,10 @@ typedef struct task {
      * termination path is gated. */
     int           unkillable;
 
+    /* How many of the kernel's sleeping locks this task holds.  A fatal signal
+     * waits until there are none: a dead task never unlocks. */
+    int           locks_held;
+
     /* Set the first time this task calls SYS_PUTCH_AT or SYS_TTY_CLEAR.
      * Used by shell_exec_elf to decide whether to repaint after a
      * fullscreen ELF exits -- ordinary line-mode programs (cat, hello,
@@ -236,6 +240,11 @@ extern volatile int g_preempt_enabled;
 void preempt_disable(void);
 void preempt_enable(void);
 int  sched_can_preempt(void);   /* 1 iff the timer may yield right now */
+
+/* Called by every lock that others wait for with task_yield(): after taking it,
+ * before interrupts come back on, and after releasing it. */
+void task_lock_taken(void);
+void task_lock_released(void);
 
 /*
  * task_exit – terminate the calling task.

@@ -242,12 +242,17 @@ static void ide_lock(void)
 {
     for (;;) {
         uint32_t fl = ide_irq_save();
-        if (!s_ide_busy) { s_ide_busy = 1; ide_irq_restore(fl); return; }
+        if (!s_ide_busy) {
+            s_ide_busy = 1;
+            task_lock_taken();
+            ide_irq_restore(fl);
+            return;
+        }
         ide_irq_restore(fl);
         task_yield();
     }
 }
-static void ide_unlock(void) { s_ide_busy = 0; }
+static void ide_unlock(void) { s_ide_busy = 0; task_lock_released(); }
 
 /* Program the BMIDE engine for one transfer and clear stale status bits.
  * to_mem != 0 selects device->memory (a read). */
