@@ -243,9 +243,13 @@ copies both with the rest of `/usr`.
   lines; the richer apps add their own Edit/View menus on top.
 - **vt100** (`vt100.{c,h}`) — a standalone ANSI/VT100+ terminal emulator core:
   `vt_init`/`vt_resize`/`vt_putc` drive a colour `vt_cell` grid (cursor, scroll
-  region, SGR colours, ED/EL, IL/DL/ICH/DCH/ECH, alt-screen, UTF-8 → one cell).
+  region, SGR colours, ED/EL, IL/DL/ICH/DCH/ECH, alt-screen). Text is UTF-8;
+  wide characters take two cells and combining marks none.
   Used by `mxterm` (and reusable by a future serial console); freestanding (no
-  libc). The front-end renders the grid via a 16-colour palette → `gfx_char`.
+  libc). The front-end renders the grid in 256 colours with `gfx_glyph`
+  (`gui_glyph.c`, `font8x8_ext.h`): Latin-1, Greek, box drawing, blocks, braille
+  and common symbols. Anything else, such as CJK and most emoji, is an empty box.
+  `mxterm.elf -selftest` checks all this in `gui-smoke`.
   A full-screen scroll pushes the evicted top line into a **scrollback ring**
   (`sb[VT_SCROLLBACK]`, alt-screen excluded) that `mxterm` reads for its
   scrollbar. `mxterm` adds an Edit/Help **menu bar**, a right-click **Copy /

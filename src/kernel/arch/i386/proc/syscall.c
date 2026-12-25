@@ -2028,7 +2028,10 @@ static void syscall_run(registers_t *regs)
                       int o = ansi_sgr(out, (unsigned char)clr);
                       ansi_pipe_write(abr, out, (uint32_t)o); lclr = clr;
                   }
-                  ansi_pipe_write(abr, &ch, 1);
+                  if ((unsigned char)ch == 0xDB)           /* solid block, as UTF-8 */
+                      ansi_pipe_write(abr, "\xE2\x96\x88", 3);
+                  else
+                      ansi_pipe_write(abr, (unsigned char)ch < 0x80 ? &ch : "?", 1);
                   lr = row; lc = col;
               }
               { char rst[3] = { 0x1b, '[', 'm' }; ansi_pipe_write(abr, rst, 3); }

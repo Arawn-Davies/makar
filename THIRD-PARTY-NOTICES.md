@@ -19,7 +19,7 @@ kept as separate, independently-licensed *programs* (e.g. `doom.elf`) and are
 | **Dropbear** (2026.95) with **LibTomCrypt** and **LibTomMath** | MIT-style; public domain | https://github.com/mkj/dropbear | `vendor/dropbear/LICENSE` | SSH client: `ssh.elf`, `scp.elf`. Changes are listed in `vendor/dropbear/MAKAR.md` |
 | **Limine** (v12.3.0) | BSD-2-Clause | https://github.com/limine-bootloader/limine | `vendor/limine/LICENSE` | BIOS boot binaries the installer deploys |
 | **musl** (1.2.6) | MIT | https://musl.libc.org | [`LICENSES/musl.md`](LICENSES/musl.md) | C library for programs built with `i686-makar-gcc`; `/lib/libc.so` on ISOs built with that toolchain |
-| **font8x8** (D. Hepper) | Public domain | https://github.com/dhepper/font8x8 | header note | GUI/console 8×8 bitmap font (`src/userspace/font8x8.h`) |
+| **font8x8** (D. Hepper) | Public domain | https://github.com/dhepper/font8x8 | header note | GUI/console 8×8 bitmap font (`src/userspace/font8x8.h`, `font8x8_ext.h`) |
 | **FreeDOOM** | BSD-3-Clause | https://freedoom.github.io/ | [`LICENSES/freedoom.md`](LICENSES/freedoom.md) | Freely redistributable IWAD game data (`freedoom1/2.wad`), fetched by `getfreedoom.sh` into the gitignored `wads/`; the default DOOM data so no copyrighted `DOOM.WAD` is shipped |
 
 ## Influence / reference (no code copied)
