@@ -25,8 +25,9 @@ device is present:
 | AMD PCNet FAST | `./run.sh nettest pcnet` | `1022:2000` |
 
 Each backend is a small polled driver feeding the same `netdev` contract:
-`send`, `rx_poll`, and `mac`. Interrupt-driven RX/TX can come later without
-changing lwIP's current attachment point.
+`send`, `rx_poll`, and `mac`. `send` must not touch the buffer of a frame the
+device has yet to transmit; it fails when every slot is busy. Interrupt-driven
+RX/TX can come later without changing lwIP's current attachment point.
 
 For an interactive session, pass the same NIC name to the boot targets to
 attach that device with slirp user networking:

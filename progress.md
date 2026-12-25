@@ -196,4 +196,6 @@ Chosen over newlib / an own-libc / an own dynamic linker.  Plan:
 - [x] **T66** — Terminals. `proc/pty.c`: termios, line discipline, 16 ptys (`/dev/ptmx`, `/dev/pts/N`), `/dev/tty`, window sizes, controlling sessions. `mxterm` runs its shell on a pty instead of pipes. `SYS_GETKEY` works on every terminal, with a non-blocking form. Tests: `linuxtest`, `toolchain/test/posix.c`.
 - [x] **T67** — Sockets. `net/ksock.c`, `proc/syscall_socket.c`: the BSD calls for TCP and UDP, `listen`/`accept`, non-blocking, loopback, `/etc/resolv.conf`. DHCP gets a lease now: the network clock ran 2.5× fast, the address check outlasted the one-second wait, and DHCP gave up after it. Test: `linuxtest`.
 - [x] **T68** — `sh.elf` quoting. Single quotes keep `$` literal, quoted wildcards and operators stay text, redirections need no spaces, `2>&1` works, and builtins run in pipelines. `exit` inside a block leaves the script. `md5`, `sha256` and `microhash` read all of stdin (they stopped at 64 KiB). New `cmp`. Test: `src/userspace/sh-test.sh`.
+- [x] **T69** — Faults the SSH port brought out:
+  - virtio-net overwrote a frame the card had not sent yet; it has 32 transmit slots now. Test: `./run.sh nettest`.
 - [ ] **T36** — Compile against musl inside Makar, and publish the toolchain → GHCR (parked)

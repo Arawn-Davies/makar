@@ -469,9 +469,14 @@ static void test_virtio_net(void)
     memcpy(arp + 22, mac, 6);
     be32(arp + 28, 0x0a00020f);   /* 10.0.2.15 */
     be32(arp + 38, 0x0a000202);   /* 10.0.2.2 */
-
-    Serial_WriteString("[ktest] netdev: TX ARP who-has 10.0.2.2\n");
-    int tx_rc = netdev_send(arp, sizeof(arp));
+    /* Four in a row, told apart by our own address: a frame must not overwrite
+     * the one before it while the card is still to read that. */
+    Serial_WriteString("[ktest] netdev: TX 4 ARP who-has 10.0.2.2\n");
+    int tx_rc = 0;
+    for (int i = 0; i < 4; i++) {
+        arp[31] = (uint8_t)(12 + i);    /* 10.0.2.12 to .15 */
+        tx_rc |= netdev_send(arp, sizeof(arp));
+    }
     Serial_WriteString("[ktest] netdev: TX rc=");
     Serial_WriteDec((uint32_t)tx_rc);
     Serial_WriteString("\n");
@@ -481,7 +486,7 @@ static void test_virtio_net(void)
      * the CPU so the device's TX/RX backend and slirp's ARP responder get to
      * run.  ~3 s wall-clock budget at 100 Hz. */
     uint8_t rx[1600];
-    int got_reply = 0;
+    int got_reply = 0;                  /* a bit for each request */
     int rx_frames = 0;
     uint32_t t0 = timer_get_ticks();
     while (timer_get_ticks() - t0 < 300) {
@@ -498,18 +503,19 @@ static void test_virtio_net(void)
             rd_be16(rx + 12) == 0x0806 &&      /* ARP                     */
             rd_be16(rx + 20) == 0x0002 &&      /* reply                   */
             rd_be32(rx + 28) == 0x0a000202 &&  /* sender 10.0.2.2 (slirp) */
-            rd_be32(rx + 38) == 0x0a00020f &&  /* target 10.0.2.15 (us)   */
+            (rd_be32(rx + 38) & ~3u) == 0x0a00020c &&
             memcmp(rx + 32, mac, 6) == 0) {    /* target MAC = ours       */
-            got_reply = 1;
-            break;
+            got_reply |= 1 << (rx[41] & 3);
+            if (got_reply == 15)
+                break;
         }
         task_yield();
     }
 
     Serial_WriteString("[ktest] netdev: rx_frames=");
     Serial_WriteDec((uint32_t)rx_frames);
-    Serial_WriteString(got_reply ? " ARP reply received\n" : " TIMEOUT (no ARP reply)\n");
-    KTEST_ASSERT(got_reply);
+    Serial_WriteString(got_reply == 15 ? " ARP replies received\n" : " TIMEOUT (ARP reply missing)\n");
+    KTEST_ASSERT(got_reply == 15);
     ktest_summary();
 }
 
