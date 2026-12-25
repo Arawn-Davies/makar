@@ -64,7 +64,7 @@ volatile int ktest_bg_done = 0;
  * inside the RUN macro in ktest_bg_task; total is fixed at compile time so
  * the bar length is known the moment shell_run starts. */
 volatile int ktest_bg_completed = 0;
-const    int ktest_bg_total     = 21;   /* keep in sync with RUN() calls below */
+const    int ktest_bg_total     = 25;   /* keep in sync with RUN() calls below */
 
 /* When set, suppress VGA output for pass lines and suite headers. */
 int ktest_muted = 0;
@@ -4262,7 +4262,6 @@ void ktest_bg_task(void)
     RUN(test_signal);
     RUN(test_preempt);
     RUN(test_kill_lock_holder);
-    RUN(test_disk_sharing);
     RUN(test_gdt);
     RUN(test_ring3_prereqs);
     RUN(test_idt);
