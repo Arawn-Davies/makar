@@ -42,6 +42,7 @@
 #include <kernel/partition.h>
 #include <kernel/tty.h>
 #include <kernel/heap.h>
+#include <kernel/cred.h>
 #include <kernel/task.h>
 #include <string.h>
 #include <stddef.h>
@@ -1225,6 +1226,7 @@ int vfs_cd(const char *path)
 {
     char abs[VFS_PATH_MAX];
     path_resolve(path, abs);
+    if (!cred_may_access(abs, 0)) return -1;
     const char *drv;
     int idx = vfs_route(abs, &drv);
     char *cwd = cwd_buf();
@@ -1312,6 +1314,7 @@ int vfs_mkdir(const char *path)
 {
     char abs[VFS_PATH_MAX];
     path_resolve(path, abs);
+    if (!cred_may_access(abs, 1)) return -1;
 
     /* mkdir /mnt/<name> -> create empty mountpoint. */
     char mpname[VFS_MOUNT_NAME_MAX];
@@ -1358,9 +1361,25 @@ static void path_resolve_read(const char *path, char *out)
     path_resolve(path, out);
     if (strcmp(out, "/etc/resolv.conf") == 0 && !real_file_exists(out))
         strcpy(out, PROCFS_MOUNT "/resolv.conf");
+    /* These two always: the kernel goes by /etc/shadow, and a file that said
+     * something else would be wrong. */
+    else if (strcmp(out, "/etc/passwd") == 0 || strcmp(out, "/etc/group") == 0) {
+        char name[8];
+        strcpy(name, out + 5);
+        strcpy(out, PROCFS_MOUNT "/");
+        strcat(out, name);
+    }
 }
 
 int vfs_read_file(const char *path, void *buf, uint32_t bufsz, uint32_t *out_sz)
+{
+    char abs[VFS_PATH_MAX];
+    path_resolve(path, abs);
+    if (!cred_may_access(abs, 0)) return -1;
+    return vfs_read_system_file(abs, buf, bufsz, out_sz);
+}
+
+int vfs_read_system_file(const char *path, void *buf, uint32_t bufsz, uint32_t *out_sz)
 {
     char abs[VFS_PATH_MAX];
     path_resolve_read(path, abs);
@@ -1394,6 +1413,7 @@ int vfs_write_file(const char *path, const void *buf, uint32_t size)
 {
     char abs[VFS_PATH_MAX];
     path_resolve(path, abs);
+    if (!cred_may_access(abs, 1)) return -1;
     const char *drv;
     int idx = vfs_route(abs, &drv);
     if (idx < 0 || s_mounts[idx].backend == VFS_BACKEND_NONE) return -1;
@@ -1407,6 +1427,7 @@ int vfs_delete_file(const char *path)
 {
     char abs[VFS_PATH_MAX];
     path_resolve(path, abs);
+    if (!cred_may_access(abs, 1)) return -1;
     const char *drv;
     int idx = vfs_route(abs, &drv);
     if (idx < 0 || s_mounts[idx].backend == VFS_BACKEND_NONE) return -1;
@@ -1418,6 +1439,7 @@ int vfs_delete_dir(const char *path)
 {
     char abs[VFS_PATH_MAX];
     path_resolve(path, abs);
+    if (!cred_may_access(abs, 1)) return -1;
     /* rmdir /mnt/<name> -> remove empty mountpoint. */
     char mpname[VFS_MOUNT_NAME_MAX];
     if (mnt_leaf(abs, mpname, sizeof(mpname))) {
@@ -1439,6 +1461,7 @@ int vfs_rename(const char *old_path, const char *new_path)
     char old_abs[VFS_PATH_MAX], new_abs[VFS_PATH_MAX];
     path_resolve(old_path, old_abs);
     path_resolve(new_path, new_abs);
+    if (!cred_may_access(old_abs, 1) || !cred_may_access(new_abs, 1)) return -1;
     const char *old_drv, *new_drv;
     int oi = vfs_route(old_abs, &old_drv);
     int ni = vfs_route(new_abs, &new_drv);
@@ -1462,6 +1485,7 @@ int vfs_file_exists(const char *path)
 {
     char abs[VFS_PATH_MAX];
     path_resolve_read(path, abs);
+    if (!cred_may_access(abs, 0)) return 0;
     return real_file_exists(abs);
 }
 
@@ -1480,6 +1504,7 @@ int vfs_stat(const char *path, vfs_stat_info_t *out)
     out->size = 0; out->kind = VFS_STAT_FILE;
     char abs[VFS_PATH_MAX];
     path_resolve_read(path, abs);
+    if (!cred_may_access(abs, 0)) return -1;
 
     /* Virtual / and /mnt always exist as directories. */
     if (strcmp(abs, "/") == 0 || strcmp(abs, "/mnt") == 0) {
@@ -1564,6 +1589,7 @@ int vfs_blockdev_lookup(const char *path, uint32_t *size_out)
 {
     char abs[VFS_PATH_MAX];
     path_resolve(path, abs);
+    if (!cred_may_access(abs, 0)) return -1;
     const char *drv;
     int idx = vfs_route(abs, &drv);
     if (idx < 0 || s_mounts[idx].backend != VFS_BACKEND_DEVFS) return -1;
@@ -1591,6 +1617,7 @@ int vfs_complete(const char *dir, const char *prefix,
 {
     char abs[VFS_PATH_MAX];
     path_resolve(dir ? dir : cwd_buf(), abs);
+    if (!cred_may_access(abs, 0)) return -1;
     if (strcmp(abs, "/") == 0) {
         /* Enumerate immediate-child mount points + the rootfs contents. */
         if (cb) {

@@ -3924,6 +3924,14 @@ static void test_auth(void)
     KTEST_ASSERT(strncmp(entry, "bob:$mhng$", 10) == 0);
     KTEST_ASSERT(shadow_format_entry("", "pw", entry) == 0);
 
+    /* A new password must not move a user: their place is their uid. */
+    char file[64];
+    KTEST_ASSERT(shadow_put_entry("root:a:\nbob:b:\nal:c:", "bob", "bob:NEW:\n", file, sizeof(file)) == 22);
+    KTEST_ASSERT(strcmp(file, "root:a:\nbob:NEW:\nal:c:") == 0);
+    KTEST_ASSERT(shadow_put_entry("root:a:\nal:c:", "bo", "bo:x:\n", file, sizeof(file)) == 20);
+    KTEST_ASSERT(strcmp(file, "root:a:\nal:c:\nbo:x:\n") == 0);
+    KTEST_ASSERT(shadow_put_entry("root:a:\nal:c:\n", "bo", "bo:x:\n", file, 20) == 0);
+
     /* The live CD ships user/user and root/root (iso.sh). */
     if (!vfs_rootfs_is_disk() && shadow_user_exists("user")) {
         KTEST_ASSERT(shadow_verify("user", "user") == 0);

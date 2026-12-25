@@ -325,6 +325,107 @@ static void test_process(void)
     check(sys5(9999, 0, 0, 0, 0, 0) == -38, "unknown call: ENOSYS");
 }
 
+/* What an ordinary user may not do.  Returns the number of the first check that
+ * failed: once it is no longer root, a task can't write to the serial port. */
+static int as_user(int rootpid, const char *rootpty)
+{
+    static unsigned int st[24];
+    static char b[128];
+    static const char *const closed[] = {
+        "/etc/shadow", "/ETC/SHADOW", "/etc/../etc/shadow", "/etc/shadow.", "/etc/shadow;1",
+        "/root", "/log", "/dev/hda", "/dev/sr0", "/dev/tty0", "/dev/mouse", 0
+    };
+    static const char *const fixed[] = { "/etc/motd", "/apps/sh.elf", "/new", "/home/new", 0 };
+    int n = 0, fd;
+
+    if (sys5(SYS_SETRESGID32, 1000, 1000, 1000, 0, 0) != 0 ||
+        sys5(SYS_SETRESUID32, 1000, 1000, 1000, 0, 0) != 0)
+        return 100;
+    for (int i = 0; closed[i]; i++) {
+        n++;
+        if (sys_open(closed[i], O_RDONLY) >= 0) return n;
+    }
+    if (sys_open(rootpty, O_RDWR | O_NOCTTY) != -13) return 20;
+    n = 20;
+    for (int i = 0; fixed[i]; i++) {
+        n++;
+        if (sys_open(fixed[i], O_RDWR | O_CREAT) != -13 || sys_unlink(fixed[i]) >= 0 ||
+            sys5(SYS_RENAME, (long)fixed[i], (long)"/tmp/lt.mv", 0, 0, 0) >= 0 ||
+            sys_write_file(fixed[i], "x", 1) >= 0)
+            return n;
+    }
+    if (sys_mkdir("/lt.dir", 0755) >= 0) return 30;
+    if (sys_ls_dir("/root", b, sizeof(b)) > 0) return 31;
+    if (sys_chdir("/root") >= 0) return 32;
+    if (sys5(SYS_ACCESS, (long)"/etc/shadow", 4, 0, 0, 0) != -13) return 33;
+    if (sys5(SYS_ACCESS, (long)"/apps/sh.elf", 2, 0, 0, 0) != -13) return 34;
+
+    if (sys_kill(rootpid, 0) != -1 || sys_kill(rootpid, SIGKILL) != -1) return 40;
+    if (sys5(SYS_TKILL, rootpid, SIGKILL, 0, 0, 0) != -1) return 41;
+    if (sys5(SYS_SETUID32, 0, 0, 0, 0, 0) != -1) return 42;
+    if (sys_write_serial("linuxtest: BAD user wrote to serial\n", 36) >= 0) return 43;
+    if (sys_getkey_nb() != -1) return 44;
+    if (sys_mount("/dev/hda1", "/mnt/lt") >= 0) return 45;
+
+    /* ... and what still has to work. */
+    fd = sys_open("/tmp/lt.user", O_RDWR | O_CREAT | O_TRUNC);
+    if (fd < 0 || sys_write(fd, "hi", 2) != 2) return 50;
+    sys_close(fd);
+    if (sys_unlink("/tmp/lt.user") != 0) return 51;
+    if (sys5(SYS_STAT64, (long)"/apps/sh.elf", (long)st, 0, 0, 0) != 0 || st[6] != 0) return 52;
+    fd = sys_open("/etc/passwd", O_RDONLY);
+    if (fd < 0 || sys_read(fd, b, 26) != 26) return 53;
+    b[25] = 0;
+    if (!str_eq(b, "root:x:0:0::/root:/bin/sh")) return 54;
+    sys_close(fd);
+    if ((fd = sys_open("/dev/null", O_RDWR)) < 0) return 55;
+    sys_close(fd);
+    if ((fd = sys_open("/dev/ptmx", O_RDWR)) < 0 || sys_ioctl(fd, TIOCGPTN, (long)&n) != 0) return 56;
+    char path[] = "/dev/pts/?";
+    path[9] = (char)('0' + n);
+    if (n > 9 || sys_open(path, O_RDWR | O_NOCTTY) < 0) return 57;
+    if (sys5(SYS_STAT64, (long)path, (long)st, 0, 0, 0) != 0 || st[6] != 1000) return 58;
+    if (sys5(SYS_CHOWN32, (long)path, 0, 0, 0, 0) != -1) return 59;
+    int pid = sys_fork();
+    if (pid == 0) {
+        char *av[] = { "/apps/linuxtest.elf", "cat", 0 };
+        sys_execve(av[0], av, 0);
+        sys_exit(1);
+    }
+    return pid > 0 && sys_kill(pid, SIGKILL) == 0 ? 0 : 60;
+}
+
+static void test_users(void)
+{
+    char path[] = "/dev/pts/?";
+    int st = -1, n = 0, me = sys_getpid();
+    int m = sys_open("/dev/ptmx", O_RDWR);
+    sys_ioctl(m, TIOCGPTN, (long)&n);
+    path[9] = (char)('0' + n);
+
+    int pid = sys_fork();
+    if (pid == 0) sys_exit(as_user(me, path));
+    syscall3(SYS_WAIT4, pid, (long)&st, 0);
+    if (st != 0) {
+        char num[] = "linuxtest: as_user stopped at 000\n";
+        for (int i = 32, v = (st >> 8) & 255; i > 29; i--, v /= 10) num[i] = (char)('0' + v % 10);
+        sys_write_serial(num, sizeof(num) - 1);
+    }
+    check(st == 0, "limits of an ordinary user");
+
+    /* chown hands the terminal over. */
+    st = -1;
+    sys5(SYS_CHOWN32, (long)path, 1000, 5, 0, 0);
+    pid = sys_fork();
+    if (pid == 0) {
+        sys5(SYS_SETRESUID32, 1000, 1000, 1000, 0, 0);
+        sys_exit(sys_open(path, O_RDWR | O_NOCTTY) >= 0 ? 0 : 1);
+    }
+    syscall3(SYS_WAIT4, pid, (long)&st, 0);
+    check(st == 0, "chown on a pty");
+    sys_close(m);
+}
+
 /* Start `av` on a new pty and return the master; its number goes to *n. */
 static int on_pty(char **av, int *n, int *pid)
 {
@@ -544,6 +645,7 @@ int main(int argc, char **argv, char **envp)
     test_poll();
     test_files();
     test_process();
+    test_users();
     test_pty();
     test_sockets();
     check(deep_stack(200) == 1, "stack grows to 800 KiB");

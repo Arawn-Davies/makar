@@ -28,6 +28,14 @@ int  tty_open_current(fd_entry_t *e);
 /* True while pty `n` has a master. */
 int  pty_exists(int n);
 
+/* The number of the pty whose slave is called `path`, or -1. */
+int  pty_number(const char *path);
+
+/* The user who, besides root, may open pty `n`'s slave: whoever opened the
+ * master, until chown() says otherwise.  Setting it gives -1 if there is no such pty. */
+uint32_t pty_owner(int n);
+int  pty_set_owner(int n, uint32_t uid);
+
 /* Another descriptor for the same end was made (+1) or closed (-1).  Safe to
  * call from the scheduler. */
 void pty_ref(const fd_entry_t *e, int delta);

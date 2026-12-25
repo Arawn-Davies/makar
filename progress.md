@@ -203,4 +203,5 @@ Chosen over newlib / an own-libc / an own dynamic linker.  Plan:
   - Printing while the resolution changed could panic without end. Test: ktest `vesa_resolution`.
   - `stat`, `rename`, `mount` and the installer used the file systems without the disk lock, so a program started at the same time could be loaded with parts of a directory in it. Test: ktest `disk_sharing`.
   - A program killed in the middle of a disk or network call kept the lock, and everything else that needed it hung. Fatal signals now wait until the locks are released. Test: ktest `kill_lock_holder`.
+- [x] **T70** — Users with limited rights. A task that gives up root (`setuid`) may change only its home and `/tmp`, can't read `/root`, other homes, `/etc/shadow` or disks, and can't make Makar's administrative calls (`proc/cred.c`, `docs/kernel/auth.md`). `/etc/passwd` and `/etc/group` come from `/etc/shadow`. Ptys have owners. Tests: `linuxtest`, ktest `auth`.
 - [ ] **T36** — Compile against musl inside Makar, and publish the toolchain → GHCR (parked)

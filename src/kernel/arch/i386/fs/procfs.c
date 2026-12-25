@@ -8,6 +8,8 @@
 #include <kernel/vmm.h>
 #include <kernel/heap.h>
 #include <kernel/task.h>
+#include <kernel/auth.h>
+#include <kernel/cred.h>
 #include <kernel/timer.h>
 #include <kernel/version.h>
 #include <kernel/vm.h>      /* vm_name() for the cpuinfo hypervisor line */
@@ -35,6 +37,8 @@ typedef enum {
     PROC_UNAME,
     PROC_RTC,
     PROC_RESOLV,
+    PROC_PASSWD,
+    PROC_GROUP,
 } procfs_id_t;
 
 typedef struct {
@@ -49,6 +53,8 @@ static const procfs_entry_t s_entries[] = {
     { "uname",   PROC_UNAME   },
     { "rtc",     PROC_RTC     },
     { "resolv.conf", PROC_RESOLV },
+    { "passwd",  PROC_PASSWD  },
+    { "group",   PROC_GROUP   },
     { NULL,      PROC_NONE    },
 };
 
@@ -381,6 +387,29 @@ static void render_resolv(pf_writer_t *w)
     pf_putc(w, '\n');
 }
 
+/* What /etc/passwd and /etc/group show: the users in /etc/shadow, each with a group
+ * of their own. */
+static void render_users(pf_writer_t *w, int groups)
+{
+    char name[SHADOW_NAME_MAX + 1] = "root";
+    uint32_t uid = 0;
+    for (int i = 0; ; uid = CRED_FIRST_UID + (uint32_t)i++) {
+        pf_puts(w, name);
+        pf_puts(w, ":x:");
+        pf_putu(w, uid);
+        pf_putc(w, ':');
+        if (!groups) {
+            pf_putu(w, uid);
+            pf_puts(w, uid ? "::/home/" : "::/");
+            pf_puts(w, name);
+            pf_puts(w, ":/bin/sh");
+        }
+        pf_putc(w, '\n');
+        if (!shadow_user_at(i, name))
+            break;
+    }
+}
+
 /* -------------------------------------------------------------------------
  * Public API
  * ---------------------------------------------------------------------- */
@@ -407,6 +436,8 @@ int procfs_read_file(const char *path, void *buf, uint32_t bufsz,
     case PROC_UNAME:   render_uname(&w);   break;
     case PROC_RTC:     render_rtc(&w);     break;
     case PROC_RESOLV:  render_resolv(&w);  break;
+    case PROC_PASSWD:  render_users(&w, 0); break;
+    case PROC_GROUP:   render_users(&w, 1); break;
     default: break;
     }
 

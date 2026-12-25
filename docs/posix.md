@@ -58,7 +58,8 @@ It does not currently support:
 | `vfork`, `posix_spawn` | Present | Both are a plain copy-on-write fork underneath. |
 | `clone`, pthreads | Absent | `clone` takes only the flags of the two above; no threads. |
 | `setsid`, `setpgid` | Present | Inherited by `fork`. |
-| `setuid` family | Present | A task that gives up root can't get it back. |
+| `setuid` family | Present | A task that gives up root can't get it back, and is limited to what [auth](kernel/auth.md) lists. |
+| `kill` | Present | Users other than root reach only their own tasks. |
 
 PIDs are monotonic for the boot session. The idle task is pid 1. Task slots are
 reused internally after a task becomes `TASK_DEAD`, but pid values keep
@@ -79,7 +80,7 @@ advancing.
 | `pipe` | Present | 4 KiB ring with reader/writer refcounts. |
 | `fcntl` | Partial | Flags, `F_DUPFD` and close-on-exec; no locks. `F_SETFL` changes `O_NONBLOCK` only. |
 | `poll`, `select` | Present | Also `ppoll` and `pselect`. |
-| `stat`, `fstat` | Partial | Linux-shaped `struct stat`, limited fields, no permission enforcement. |
+| `stat`, `fstat` | Partial | Linux-shaped `struct stat`, limited fields. Files have no owners or modes on disk; access goes by path, see [auth](kernel/auth.md). |
 | `readdir` | Present | Makar-indexed syscall backing libc `DIR *` wrappers. |
 
 The VFS supports ISO9660, FAT32, ext2, tmpfs, devfs, procfs, and logfs. Not

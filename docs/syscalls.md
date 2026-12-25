@@ -107,8 +107,8 @@ make beyond the table above. They follow Linux, including the errno values.
 | Signals | `rt_sigaction`, `rt_sigprocmask`, `rt_sigpending`, `rt_sigsuspend`, `pause`, `alarm`, `setitimer`, `tkill`, `tgkill` | signals 1–31; `ITIMER_REAL` only; no alternate stack; `execve` also resets ignored signals |
 | Waiting | `poll`, `ppoll`, `_newselect`, `pselect6` | 4 ms resolution |
 | Processes | `clone`, `vfork`, `setsid`, `getsid`, `setpgid`, `getpgid`, `getpgrp`, `gettid`, `uname`, `umask`, `ugetrlimit`, `prlimit64` | `clone` takes fork, vfork and `posix_spawn` flags, no threads; limits are read-only |
-| Ids | the `get`/`set` `uid`, `gid`, `reuid`, `regid`, `resuid`, `resgid`, `groups` families | no supplementary groups; files have no owner to check against |
-| Files by path | `stat64`, `lstat64`, `access`, `readlink`, `openat`, `mkdirat`, `unlinkat`, `renameat`, `renameat2`, `fstatat64`, `readlinkat`, `faccessat`, `chmod`, `fchmodat`, `chown32`, `lchown32` | `*at` needs `AT_FDCWD` or an absolute path; `chmod` and `chown` succeed without effect; no symlinks |
+| Ids | the `get`/`set` `uid`, `gid`, `reuid`, `regid`, `resuid`, `resgid`, `groups` families | no supplementary groups; see [auth](kernel/auth.md) for what a uid may do |
+| Files by path | `stat64`, `lstat64`, `access`, `readlink`, `openat`, `mkdirat`, `unlinkat`, `renameat`, `renameat2`, `fstatat64`, `readlinkat`, `faccessat`, `chmod`, `fchmodat`, `chown32`, `lchown32` | `*at` needs `AT_FDCWD` or an absolute path; `chmod` has no effect, nor has `chown` except on a pty; no symlinks |
 | Files by descriptor | `fstat64`, `getdents64`, `_llseek`, `readv`, `pread64`, `pwrite64`, `ftruncate`, `ftruncate64`, `fsync`, `fdatasync`, `fchdir`, `fcntl64`, `dup3`, `pipe2`, `fchmod`, `fchown32` | 8 MiB per written file |
 | Time | `nanosleep`, `clock_nanosleep`, `clock_gettime64`, `clock_getres`, `time` | 4 ms resolution |
 | Memory | `madvise` | ignored |
@@ -263,8 +263,8 @@ Admin/session helpers include:
 - serial verbose toggle
 - hostname and username queries
 
-There is no permission model yet, so privilege checks are structural rather
-than user/credential based.
+These need root, apart from `gethostname` and `whoami`: see
+[auth](kernel/auth.md).
 
 | Syscall | Args | Returns |
 |---|---|---|

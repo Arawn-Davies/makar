@@ -32,6 +32,7 @@
 #include <kernel/signal.h>
 #include <kernel/tty.h>
 #include <kernel/keyboard.h>
+#include <kernel/cred.h>
 #include <kernel/installer.h>   /* install_exec_* (SYS_INSTALL_EXEC) */
 #include <kernel/mouse.h>
 #include <kernel/shell.h>
@@ -444,6 +445,8 @@ static int copy_strings(char *const *uv, char **out, int max,
 static void syscall_run(registers_t *regs)
 {
     int bad = uaccess_check_syscall(regs);
+    if (!bad)
+        bad = cred_check_syscall(regs);
     if (bad) {
         regs->eax = (uint32_t)bad;
         return;
@@ -685,11 +688,12 @@ static void syscall_run(registers_t *regs)
                 me->name_buf[n] = '\0';
                 me->name = me->name_buf;
             }
-            if (me && me->tty == VTTY_ROOT_SLOT && is_sh &&
+            int root = task_is_admin(me);       /* only root gets the console */
+            if (root && me->tty == VTTY_ROOT_SLOT && is_sh &&
                 kargc >= 2 && strcmp(s_argv[1], "--login") == 0) {
                 vtty_register_root_text_task(me);
             }
-            if (me && me->tty == VTTY_ROOT_SLOT &&
+            if (root && me->tty == VTTY_ROOT_SLOT &&
                 (strcmp(base, "gui.elf") == 0 || strcmp(base, "gui") == 0)) {
                 vtty_register_root_gui(me);
                 g_gui_session = 1;          /* this session is now a GUI one */
@@ -1386,6 +1390,10 @@ static void syscall_run(registers_t *regs)
         if (strlen(upath) >= VFS_PATH_MAX) { regs->eax = (uint32_t)-36; break; } /* -ENAMETOOLONG */
         if (!upath[0]) { regs->eax = (uint32_t)-2; break; }
         vfs_abspath(upath, path);
+        if (!cred_may_access(path, (flags & O_ACCMODE) != O_RDONLY || (flags & (O_CREAT | O_TRUNC)))) {
+            regs->eax = (uint32_t)-13;          /* -EACCES */
+            break;
+        }
 
         task_t *cur = task_current();
         if (!cur || !cur->fd_table) { regs->eax = (uint32_t)-1; break; }
@@ -2454,13 +2462,16 @@ static void syscall_run(registers_t *regs)
      * EBX = pid, ECX = signo.  Returns 0 on success, -1 on error
      * (no such pid, or invalid signo).
      *
-     * No permission model yet -- any task can signal any other.  When
-     * a user/kernel split lands, this will become the natural choke
-     * point for credential checks.
+     * Users other than root may only signal their own tasks.
      * ------------------------------------------------------------------ */
     case SYS_KILL: {
         int pid   = (int)regs->ebx;
         int signo = (int)regs->ecx;
+        const task_t *target = pid > 0 ? task_by_pid(pid) : NULL;
+        if (target && !cred_may_signal(target)) {
+            regs->eax = (uint32_t)-1;           /* -EPERM */
+            break;
+        }
         if (signo == 0) {
             /* POSIX: signal 0 sends nothing, just tests whether the target
              * exists -- 0 if alive, -1 (ESRCH) if not.  The makx server uses
@@ -2480,10 +2491,11 @@ static void syscall_run(registers_t *regs)
             for (int i = 0; pid != -1 && i < task_count(); i++) {
                 task_t *t = task_get(i);
                 if (!t || t->pgid != pg || t->state == TASK_DEAD) continue;
+                if (!cred_may_signal(t)) { hit |= 2; continue; }
                 sig_send(t, signo);
-                hit = 1;
+                hit |= 1;
             }
-            regs->eax = hit ? 0u : (uint32_t)-3;
+            regs->eax = (hit & 1) ? 0u : hit ? (uint32_t)-1 : (uint32_t)-3;
             break;
         }
         regs->eax = (sig_send_pid(pid, signo) == 0)
@@ -2608,9 +2620,8 @@ static void syscall_run(registers_t *regs)
     }
 
     /* ------------------------------------------------------------------
-     * Admin syscalls (219..230).  Each calls task_is_admin() first; on
-     * denial -1 is returned (currently unreachable — task_is_admin()
-     * always returns true until a real user model lands).
+     * Admin syscalls.  Each calls task_is_admin() first and returns -1
+     * (-EPERM) if the caller isn't root.
      *
      * String args read directly from userspace (the calling task's PD
      * is live).  No copy_from_user yet — same convention as SYS_OPEN.
@@ -2834,7 +2845,7 @@ static void syscall_run(registers_t *regs)
         char *buf = (char *)regs->ebx;
         uint32_t size = regs->ecx;
         if (!buf || size == 0) { regs->eax = (uint32_t)-1; break; }
-        const char *u = auth_current_user();
+        const char *u = task_is_admin(NULL) ? auth_current_user() : task_current()->user;
         if (!u) u = "user";
         uint32_t slen = 0;
         while (u[slen]) slen++;

@@ -401,6 +401,7 @@ static int elf_exec_locked(const char *path, int argc,
     for (int i = (int)envc - 1; i >= 0 && fits; i--)
         fits = push_string(&off, envp[i], &s_uenvp[i]);
 
+    const task_cred_t *cred = &task_current()->cred;
     const uint32_t auxv[][2] = {
         { AT_PHDR,   at_phdr },
         { AT_PHENT,  at_phent },
@@ -408,7 +409,8 @@ static int elf_exec_locked(const char *path, int argc,
         { AT_PAGESZ, PAGE_SIZE },
         { AT_BASE,   at_base },        /* where ld.so itself was loaded */
         { AT_ENTRY,  entry_main },
-        { AT_UID,    0 }, { AT_EUID, 0 }, { AT_GID, 0 }, { AT_EGID, 0 },
+        { AT_UID,    cred->uid }, { AT_EUID, cred->euid },
+        { AT_GID,    cred->gid }, { AT_EGID, cred->egid },
         { AT_SECURE, 0 },
         { AT_RANDOM, 0 },              /* patched below */
         { AT_EXECFN, argc > 0 ? s_uargv[0] : 0u },

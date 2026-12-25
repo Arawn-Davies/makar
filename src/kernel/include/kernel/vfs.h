@@ -166,6 +166,10 @@ int vfs_mkdir(const char *path);
  */
 int vfs_read_file(const char *path, void *buf, uint32_t bufsz, uint32_t *out_sz);
 
+/* The same without asking whether the calling task may read the file: for what the
+ * kernel reads for itself. */
+int vfs_read_system_file(const char *path, void *buf, uint32_t bufsz, uint32_t *out_sz);
+
 /* Byte-range read for demand-paged / page-cache file I/O.  Supported only on
  * seekable disk backends (ext2/fat32/iso9660); returns -1 otherwise.  Returns
  * bytes read (>=0, 0 at/past EOF) or -1 on error. */

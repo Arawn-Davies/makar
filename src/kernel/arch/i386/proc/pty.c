@@ -28,6 +28,7 @@
 #define ENOTTY 25
 #define ENOSPC 28
 #define ENXIO   6
+#define EACCES  13
 
 #define IN_CAP    1024u         /* powers of two */
 #define OUT_CAP   4096u
@@ -44,6 +45,7 @@ typedef struct {
     uint32_t out_head, out_tail;
     uint32_t line_len, line_pos;
     int      line_ready;        /* a whole line, or Ctrl-D, is waiting in `line` */
+    uint32_t uid;               /* the user who may open the slave */
     uint8_t  in[IN_CAP];
     uint8_t  line[LINE_CAP];
     uint8_t *out;               /* OUT_CAP bytes; ptys only */
@@ -312,6 +314,29 @@ int pty_exists(int n)
     return n >= 0 && n < PTY_MAX && s_pty[n] && s_pty[n]->masters > 0;
 }
 
+int pty_number(const char *path)
+{
+    if (strncmp(path, "/dev/pts/", 9) != 0 || !path[9])
+        return -1;
+    int n = 0;
+    for (const char *p = path + 9; *p; p++) {
+        if (*p < '0' || *p > '9' || n >= PTY_MAX)
+            return -1;
+        n = n * 10 + (*p - '0');
+    }
+    return n;
+}
+
+uint32_t pty_owner(int n) { return pty_exists(n) ? s_pty[n]->uid : 0; }
+
+int pty_set_owner(int n, uint32_t uid)
+{
+    if (!pty_exists(n))
+        return -1;
+    s_pty[n]->uid = uid;
+    return 0;
+}
+
 int pty_open_master(fd_entry_t *e)
 {
     for (int n = 0; n < PTY_MAX; n++) {
@@ -344,6 +369,7 @@ int pty_open_master(fd_entry_t *e)
             t->out = out;
             t->tio = s_default;
             t->masters = 1;
+            t->uid = task_current()->cred.euid;
             preempt_enable();
             e->kind = FD_KIND_PTY;
             e->pty = n;
@@ -383,6 +409,10 @@ int pty_open_slave(fd_entry_t *e, int n, int ctty)
         return -EIO;
     }
     tty_t *t = s_pty[n];
+    if (me->cred.euid != 0 && me->cred.euid != t->uid) {
+        preempt_enable();
+        return -EACCES;
+    }
     t->slaves++;
     t->had_slave = 1;
     if (ctty && me->sid == me->pid && t->sid == 0 && !session_pty(me->sid, NULL))
@@ -400,7 +430,7 @@ int tty_open_current(fd_entry_t *e)
     task_t *me = task_current();
     if (session_pty(me->sid, &n))
         return pty_open_slave(e, n, 0);
-    if (me->tty < 0)
+    if (me->tty < 0 || me->cred.euid != 0)      /* the consoles are root's */
         return -ENXIO;
     e->kind = FD_KIND_KEYBOARD;
     return 0;

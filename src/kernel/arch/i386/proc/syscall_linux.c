@@ -31,6 +31,7 @@
 #define ESRCH   3
 #define EBADF   9
 #define EFAULT 14
+#define EACCES 13
 #define ENOTDIR 20
 #define EINVAL 22
 #define EFBIG  27
@@ -109,6 +110,7 @@ static long put_stat64(uint32_t out, uint32_t kind_mode, uint32_t size, const ch
     st.dev     = 1;
     st.mode    = kind_mode;
     st.nlink   = 1;
+    st.uid = st.gid = path ? cred_owner(path) : task_current()->cred.euid;
     st.size    = size;
     st.blksize = 4096;
     st.blocks  = (size + 511u) / 512u;
@@ -487,7 +489,7 @@ static long set_uids(uint32_t r, uint32_t e, uint32_t s)
         !id_ok(s, c->uid, c->euid, c->suid))
         return -EPERM;
     if (r != KEEP_ID) c->uid  = r;
-    if (e != KEEP_ID) c->euid = e;
+    if (e != KEEP_ID) cred_set_euid(e);
     if (s != KEEP_ID) c->suid = s;
     return 0;
 }
@@ -634,13 +636,39 @@ static long do_ftruncate(int fd, uint32_t size)
     return fd_truncate(e, size) == 0 ? 0 : -EFBIG;
 }
 
-/* access(2).  The only permission Makar tracks is whether a file exists. */
-static long do_access(uint32_t path)
+#define W_OK 2
+
+/* access(2).  Files have no modes; see cred.c for who may do what. */
+static long do_access(uint32_t upath, uint32_t mode)
 {
+    const char *path = (const char *)(uintptr_t)upath;
+    char abs[VFS_PATH_MAX];
     vfs_stat_info_t si;
-    if (!uaccess_str_ok(path))
+    if (!uaccess_str_ok(upath))
         return -EFAULT;
-    return vfs_stat((const char *)(uintptr_t)path, &si) == 0 ? 0 : -ENOENT;
+    vfs_abspath(path, abs);
+    if (!cred_may_access(abs, 0))
+        return -EACCES;
+    if (vfs_stat(abs, &si) != 0)
+        return -ENOENT;
+    return (mode & W_OK) && !cred_may_access(abs, 1) ? -EACCES : 0;
+}
+
+/* Owners aren't stored either, except for ptys: an SSH server gives the terminal it
+ * opened to the user who logged in. */
+static long do_chown(uint32_t upath, uint32_t uid)
+{
+    long r = do_access(upath, 0);
+    if (r)
+        return r;
+    if (task_current()->cred.euid != 0)
+        return -EPERM;
+    char abs[VFS_PATH_MAX];
+    vfs_abspath((const char *)(uintptr_t)upath, abs);
+    int n = pty_number(abs);
+    if (n >= 0 && uid != KEEP_ID)
+        pty_set_owner(n, uid);
+    return 0;
 }
 
 static long do_readlink(uint32_t upath, uint32_t out, uint32_t size)
@@ -664,7 +692,7 @@ static long do_readlink(uint32_t upath, uint32_t out, uint32_t size)
         memcpy((void *)(uintptr_t)out, target, n);
         return (long)n;
     }
-    long r = do_access(upath);
+    long r = do_access(upath, 0);
     return r ? r : -EINVAL;                     /* exists, and is not a link */
 }
 
@@ -899,11 +927,12 @@ long syscall_linux(registers_t *regs)
         if ((d & AT_EMPTY_PATH) && !*(const char *)(uintptr_t)b)
             return do_fstat64((int)a, c);
         return (r = bad_at((int)a, b)) ? r : do_stat64(b, c);
-    case SYS_ACCESS:      return do_access(a);
-    case SYS_FACCESSAT:   return (r = bad_at((int)a, b)) ? r : do_access(b);
-    case SYS_CHMOD: case SYS_CHOWN32: case SYS_LCHOWN32:
-        return do_access(a);
-    case SYS_FCHMODAT:    return (r = bad_at((int)a, b)) ? r : do_access(b);
+    case SYS_ACCESS:      return do_access(a, b);
+    case SYS_FACCESSAT:   return (r = bad_at((int)a, b)) ? r : do_access(b, c);
+    case SYS_CHMOD:       return do_access(a, W_OK);
+    case SYS_FCHMODAT:    return (r = bad_at((int)a, b)) ? r : do_access(b, W_OK);
+    case SYS_CHOWN32: case SYS_LCHOWN32:
+        return do_chown(a, b);
     case SYS_READLINK:    return do_readlink(a, b, c);
     case SYS_READLINKAT:  return (r = bad_at((int)a, b)) ? r : do_readlink(b, c, d);
     case SYS_OPENAT:

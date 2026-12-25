@@ -107,6 +107,7 @@ typedef struct task {
 
     /* --- credentials and job control (inherited by fork, kept by exec) --- */
     task_cred_t   cred;
+    char          user[33];     /* whose euid it is; "" for root.  See cred.c */
     int           pgid, sid;
     uint32_t      umask;
 
@@ -280,11 +281,7 @@ task_t *task_by_pid(int pid);
 /*
  * task_is_admin – the single privilege check for admin syscalls.
  *
- * Makar has no user model yet, so this currently returns 1 for every
- * task (boot tasks, shell-spawned children, ktest, idle).  When a real
- * login/uid model lands, this is the one place that gains the actual
- * uid/cap check — every admin syscall calls through here so the
- * authorization surface stays auditable.
+ * What else a user may not do is in cred.c.
  *
  * Returns 1 if `t` (NULL = task_current()) may invoke privileged
  * syscalls, 0 otherwise.

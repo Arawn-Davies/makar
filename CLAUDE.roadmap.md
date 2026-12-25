@@ -245,7 +245,7 @@ Plan:
 1. **SHA-256** — port from Medli `SHA256.cs` (261 lines C#) to freestanding C.  No salt yet, just `sha256_hex(input, out[65])`.
 2. **`/etc/shadow` + `/etc/passwd`** — subset of Linux format.  `shadow_verify(user, pass)` reads `/etc/shadow`, extracts `$6$<salt>$<hash>`, re-hashes input with salt, compares.  `shadow_set_password` generates 16-char salt from PIT ticks + RTC entropy.
 3. **Login screen** — `login_screen()` in `login.c`: full-screen white-on-blue prompt; masked password input; max 3 attempts.  Triggered when `sh.elf --login` receives `exit`/Ctrl-D (replace the current "cannot exit" message).
-4. **`task_t` uid/gid fields** — add `uint16_t uid, gid` to `task_t`; populate on login; `task_is_admin()` checks `uid == 0`.
+4. **uid/gid** — done: `task_t.cred`, `proc/cred.c`, see `docs/kernel/auth.md`. Console and GUI logins still run as root.
 5. **`sudo` builtin** — in `sh.elf`: `sudo <cmd>` prompts for password, re-checks `shadow_verify`, forks child with uid=0.  Kernel side: `SYS_SETUID(23)` restricted to uid=0 or shadow-verified callers.
 6. **`/etc/passwd` + `/home/<user>`** — `vfs_ensure_user_dirs()` creates standard home dirs; `adduser`/`deluser` shell commands.
 

@@ -285,6 +285,7 @@ task_t *task_create(const char *name, void (*entry)(void))
     t->pgid        = t->sid = t->pid;
     t->umask       = 022;
     memset(&t->cred, 0, sizeof(t->cred));      /* root */
+    t->user[0]     = '\0';
     ipc_task_init(t);   /* reset IPC state (covers reused slots too) */
     t->kticks      = 0;
     t->locks_held  = 0;
@@ -421,6 +422,7 @@ task_t *task_fork(registers_t *parent_regs)
     t->tls_pages  = current_task->tls_pages;
     t->tls_active = current_task->tls_active;
     memcpy(&t->cred, &current_task->cred, sizeof(t->cred));
+    memcpy(t->user, current_task->user, sizeof(t->user));
     t->pgid       = current_task->pgid;
     t->sid        = current_task->sid;
     t->umask      = current_task->umask;
@@ -512,18 +514,11 @@ task_t *task_current(void)
     return current_task;
 }
 
-/*
- * task_is_admin – the one privilege check for admin syscalls.
- *
- * No user model yet; every task runs as root.  When uid/cap support
- * lands this becomes the single point where the actual check goes
- * (e.g. `return t->uid == 0 || (t->caps & CAP_SYS_ADMIN);`).
- */
+/* task_is_admin - the one privilege check for admin syscalls. */
 int task_is_admin(task_t *t)
 {
     if (!t) t = current_task;
-    (void)t;
-    return 1;
+    return !t || t->cred.euid == 0;
 }
 
 task_t *task_get(int i)
