@@ -115,31 +115,25 @@ static void write_hex(const u8 *d, int n)
     for (int i=0;i<n;i++) { buf[0]=h[d[i]>>4]; buf[1]=h[d[i]&0xF]; write_str(buf); }
 }
 
-static u8 s_in[65536]; static usize s_inlen;
-static void read_stdin(void)
-{
-    s_inlen=0; long n;
-    while (s_inlen<sizeof(s_in) &&
-           (n=sys_read(0,(char*)s_in+s_inlen,sizeof(s_in)-s_inlen))>0)
-        s_inlen+=(usize)n;
-}
-
-static void hash_and_print(const u8 *data, usize len, const char *label)
+static void print_digest(const char *label)
 {
     u8 dig[16];
-    md5_init(); md5_update(data,len); md5_final(dig);
+    md5_final(dig);
     write_hex(dig,16); write_str("  "); write_str(label); write_str("\n");
 }
 
 int main(int argc, char **argv)
 {
     if (argc < 2) {
-        read_stdin();
-        hash_and_print(s_in, s_inlen, "-");
+        static u8 in[4096]; long n;
+        md5_init();
+        while ((n=sys_read(0,(char*)in,sizeof(in)))>0) md5_update(in,(usize)n);
+        print_digest("-");
     } else {
         for (int i=1;i<argc;i++) {
             usize len=0; while(argv[i][len])len++;
-            hash_and_print((u8*)argv[i],len,argv[i]);
+            md5_init(); md5_update((u8*)argv[i],len);
+            print_digest(argv[i]);
         }
     }
     return 0;

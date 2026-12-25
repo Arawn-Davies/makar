@@ -37,6 +37,7 @@
 
 #define LINE_MAX        512
 #define SCRIPT_LINE_MAX 1024     /* loops/conditionals can accumulate */
+#define EXPAND_MAX      2048     /* a command after expansion, with its marks */
 #define MAX_ARGS        64       /* generous: glob may explode tokens */
 #define HIST_MAX        16
 #define VAR_MAX         64
@@ -254,37 +255,135 @@ static unsigned int sleep_ticks_from_arg(const char *s)
     return whole * 100u + (frac * 100u + scale - 1u) / scale;
 }
 
-/* Expand $VAR / ${VAR} / $? in `in` -> `out`. */
+/* Length of the quoted string, escaped character or single character at `s`.
+ * What splits a line (; && | and so on) steps by these, so that it never looks
+ * inside quotes. */
+static unsigned int lex_unit(const char *s)
+{
+    if (*s == '\\') return s[1] ? 2u : 1u;
+    if (*s != '\'' && *s != '"') return 1u;
+    char q = *s;
+    unsigned int n = 1;
+    while (s[n] && s[n] != q)
+        n += (q == '"' && s[n] == '\\' && s[n + 1]) ? 2u : 1u;
+    return s[n] ? n + 1 : n;
+}
+
+/* expand() removes quotes and leaves marks for the later stages:
+ *   M_LIT x   x stands for itself: no separator, wildcard or redirection
+ *   M_EMPTY   a word starts here even if nothing follows, as '' does
+ *   M_DUP n   the target of >&n
+ * unmark() takes the first two out again. */
+#define M_LIT   '\001'
+#define M_EMPTY '\002'
+#define M_DUP   '\003'
+
+typedef struct { char *buf; unsigned int n, cap; } outbuf_t;
+
+static void emit(outbuf_t *o, char c) { if (o->n + 1 < o->cap) o->buf[o->n++] = c; }
+static void emit_lit(outbuf_t *o, char c)
+{
+    if (o->n + 2 < o->cap) { o->buf[o->n++] = M_LIT; o->buf[o->n++] = c; }
+}
+static void emit_value(outbuf_t *o, const char *v, int quoted)
+{
+    for (; *v; v++) {
+        if (quoted || *v == '<' || *v == '>') emit_lit(o, *v);
+        else                                  emit(o, *v);
+    }
+}
+
+/* $VAR, ${VAR} or $? at `in`, which points after the '$'. */
+static const char *expand_var(const char *in, outbuf_t *o, int quoted)
+{
+    if (*in == '?') {
+        char num[12];
+        status_str(num, g_last_status);
+        emit_value(o, num, quoted);
+        return in + 1;
+    }
+    char name[VAR_NAME_MAX];
+    unsigned int n = 0;
+    int braced = 0;
+    if (*in == '{') { braced = 1; in++; }
+    while (*in && n + 1 < VAR_NAME_MAX) {
+        char c = *in;
+        int ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                 (c >= '0' && c <= '9') || c == '_';
+        if (!ok) break;
+        name[n++] = c; in++;
+    }
+    name[n] = '\0';
+    if (braced && *in == '}') in++;
+    if (n == 0) { emit_lit(o, '$'); return in; }
+    const char *v = var_get(name);
+    if (v) emit_value(o, v, quoted);
+    return in;
+}
+
+/* <  >  >>  2>  2>>  >&1  >&2 at `in`, made into words of their own. */
+static const char *expand_redirect(const char *in, outbuf_t *o)
+{
+    char fd = 0;
+    if (*in == '>' && o->n > 0 && (o->buf[o->n - 1] == '1' || o->buf[o->n - 1] == '2') &&
+        (o->n == 1 || o->buf[o->n - 2] == ' ' || o->buf[o->n - 2] == '\t'))
+        fd = o->buf[--o->n];
+    emit(o, ' ');
+    if (fd == '2') emit(o, fd);
+    emit(o, *in);
+    if (in[0] == '>' && in[1] == '>') { emit(o, '>'); in++; }
+    in++;
+    emit(o, ' ');
+    if (in[0] == '&' && (in[1] == '1' || in[1] == '2')) {
+        emit(o, M_DUP); emit(o, in[1]); emit(o, ' ');
+        in += 2;
+    }
+    return in;
+}
+
+/* Expand variables and remove quotes. */
 static void expand(const char *in, char *out, unsigned int outsz)
 {
-    unsigned int o = 0;
-    while (*in && o + 1 < outsz) {
-        if (*in != '$') { out[o++] = *in++; continue; }
-        in++;
-        if (*in == '?') {
-            char num[12];
-            status_str(num, g_last_status);
-            for (unsigned int j = 0; num[j] && o + 1 < outsz; j++) out[o++] = num[j];
-            in++; continue;
+    outbuf_t o = { out, 0, outsz };
+    int dq = 0;
+    while (*in) {
+        char c = *in;
+        if (c == '\'' && !dq) {
+            emit(&o, M_EMPTY);
+            for (in++; *in && *in != '\''; in++) emit_lit(&o, *in);
+            if (*in) in++;
+        } else if (c == '"') {
+            if (!dq) emit(&o, M_EMPTY);
+            dq = !dq;
+            in++;
+        } else if (c == '\\' && in[1] &&
+                   (!dq || in[1] == '$' || in[1] == '"' || in[1] == '\\' || in[1] == '`')) {
+            emit_lit(&o, in[1]);
+            in += 2;
+        } else if (c == '$') {
+            in = expand_var(in + 1, &o, dq);
+        } else if (dq) {
+            emit_lit(&o, c);
+            in++;
+        } else if (c == '<' || c == '>') {
+            in = expand_redirect(in, &o);
+        } else {
+            if (c < M_LIT || c > M_DUP) emit(&o, c);
+            in++;
         }
-        char name[VAR_NAME_MAX];
-        unsigned int n = 0;
-        int braced = 0;
-        if (*in == '{') { braced = 1; in++; }
-        while (*in && n + 1 < VAR_NAME_MAX) {
-            char c = *in;
-            int ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-                     (c >= '0' && c <= '9') || c == '_';
-            if (!ok) break;
-            name[n++] = c; in++;
-        }
-        name[n] = '\0';
-        if (braced && *in == '}') in++;
-        if (n == 0) { if (o + 1 < outsz) out[o++] = '$'; continue; }
-        const char *v = var_get(name);
-        if (v) for (unsigned int j = 0; v[j] && o + 1 < outsz; j++) out[o++] = v[j];
     }
-    out[o] = '\0';
+    out[o.n] = '\0';
+}
+
+static void unmark(char *s)
+{
+    char *w = s;
+    for (; *s; s++) {
+        if (*s == M_EMPTY) continue;
+        if (*s == M_LIT && s[1]) s++;
+        *w++ = *s;
+    }
+    *w = '\0';
 }
 
 /* Detect a standalone `NAME=...` assignment.  Returns the '=' pointer. */
@@ -436,7 +535,7 @@ static int tab_collect_commands(const char *leaf, tab_match_t *out)
         "lspart", "ktest", (const char *)0
     };
     static const char *applets[] = {
-        "ls", "cat", "cp", "mv", "rm", "mkdir", "rmdir", "echo", "pwd", (const char *)0
+        "ls", "cat", "cmp", "cp", "mv", "rm", "mkdir", "rmdir", "echo", "pwd", (const char *)0
     };
 
     for (int i = 0; builtins[i] && n < TAB_MAX; i++) {
@@ -712,38 +811,18 @@ static int readline(const char *prompt, char *buf)
 
 /* ---------- tokenizer + glob ---------- */
 
-/* split `line` in-place on whitespace, honouring quotes.  argv[0..argc-1]
- * = tokens.  '...' and "..." group runs (whitespace inside a quote does
- * not split) and the quote characters themselves are removed.  Variable
- * expansion already happened in run_line, so quotes here are purely about
- * word-splitting + literal removal.  Compaction is in-place: the write
- * pointer never overtakes the read pointer because we only ever drop the
- * two quote bytes per quoted run. */
+/* Split expand()'s output in place on whitespace.  The words keep their marks. */
 static int tokenize(char *line, char **argv)
 {
     int argc = 0;
     char *p = line;
     while (argc < MAX_ARGS - 1) {
-        while (*p == ' ' || *p == '\t') p++;
+        while (*p == ' ' || *p == '\t' || *p == '\n') p++;
         if (!*p) break;
         argv[argc++] = p;
-        char *w = p;                 /* compacted write cursor */
-        while (*p && *p != ' ' && *p != '\t') {
-            if (*p == '\'') {        /* single quote: copy literally */
-                p++;
-                while (*p && *p != '\'') *w++ = *p++;
-                if (*p == '\'') p++;
-            } else if (*p == '"') {  /* double quote: same (already expanded) */
-                p++;
-                while (*p && *p != '"') *w++ = *p++;
-                if (*p == '"') p++;
-            } else {
-                *w++ = *p++;
-            }
-        }
-        char term = *p;              /* delimiter (space/tab) or NUL */
-        *w = '\0';                   /* terminate compacted token (w <= p) */
-        if (term) p++;               /* step over the delimiter */
+        while (*p && *p != ' ' && *p != '\t' && *p != '\n')
+            p += (*p == M_LIT && p[1]) ? 2 : 1;
+        if (*p) *p++ = '\0';
     }
     argv[argc] = (char *)0;
     return argc;
@@ -751,7 +830,10 @@ static int tokenize(char *line, char **argv)
 
 static int has_glob_char(const char *s)
 {
-    for (const char *p = s; *p; p++) if (*p == '*' || *p == '?') return 1;
+    for (const char *p = s; *p; p++) {
+        if (*p == M_LIT && p[1]) p++;
+        else if (*p == '*' || *p == '?') return 1;
+    }
     return 0;
 }
 
@@ -759,14 +841,17 @@ static int has_glob_char(const char *s)
 static int glob_match(const char *pat, const char *s)
 {
     while (*pat) {
+        if (*pat == M_EMPTY) { pat++; continue; }
         if (*pat == '*') {
-            while (*pat == '*') pat++;
+            while (*pat == '*' || *pat == M_EMPTY) pat++;
             if (!*pat) return 1;
             while (*s) { if (glob_match(pat, s)) return 1; s++; }
             return 0;
         }
         if (!*s) return 0;
-        if (*pat != '?' && *pat != *s) return 0;
+        int literal = (*pat == M_LIT && pat[1]);
+        if (literal) pat++;
+        if ((literal || *pat != '?') && *pat != *s) return 0;
         pat++; s++;
     }
     return !*s;
@@ -1116,7 +1201,7 @@ static int run_builtin(int argc, char **argv, int *should_exit, int *exit_status
 static int is_makbox_applet(const char *name)
 {
     static const char *applets[] = {
-        "ls", "cat", "cp", "mv", "rm", "mkdir", "rmdir", "echo", "pwd", (const char *)0
+        "ls", "cat", "cmp", "cp", "mv", "rm", "mkdir", "rmdir", "echo", "pwd", (const char *)0
     };
     for (int i = 0; applets[i]; i++) if (s_eq(name, applets[i])) return 1;
     return 0;
@@ -1135,9 +1220,12 @@ static int path_exists(const char *path)
 static void apply_pending_redirects_in_child(void);
 static void jobs_add(int pid);
 
+/* Set in a child that has nothing left to do but this command. */
+static int g_exec_in_place = 0;
+
 static int spawn(const char *path, char **argv)
 {
-    int pid = sys_fork();
+    int pid = g_exec_in_place ? 0 : sys_fork();
     if (pid < 0) { put_s("sh: fork failed\n"); return 1; }
     if (pid == 0) {
         apply_pending_redirects_in_child();
@@ -1247,6 +1335,13 @@ static int resolve_app_path(const char *name, char *out, unsigned int sz)
     return 0;
 }
 
+static void unknown_command(const char *name)
+{
+    sys_write(2, "Unknown command '", 17);
+    sys_write(2, name, s_len(name));
+    sys_write(2, "' - try 'lsman'.\n", 18);
+}
+
 static int run_external(int argc, char **argv)
 {
     (void)argc;
@@ -1265,7 +1360,7 @@ static int run_external(int argc, char **argv)
 
     if (looks_like_path(argv[0])) {
         if (try_exec_path(argv[0], argv, &status)) return status;
-        put_s("Unknown command '"); put_s(argv[0]); put_s("' - try 'lsman'.\n");
+        unknown_command(argv[0]);
         return 127;
     }
     char dir_buf[VFS_PATH_MAX], path_buf[VFS_PATH_MAX];
@@ -1296,7 +1391,7 @@ static int run_external(int argc, char **argv)
             if (try_exec_path(path_buf, new_argv, &status)) return status;
         }
     }
-    put_s("Unknown command '"); put_s(argv[0]); put_s("' - try 'lsman'.\n");
+    unknown_command(argv[0]);
     return 127;
 }
 
@@ -1311,7 +1406,8 @@ typedef struct {
 
 #define MAX_REDIRECTS 4
 
-/* Scan argv for `<`, `>`, `>>`, `2>`, `2>>`.  Pairs of operator + filename
+/* Scan argv for `<`, `>`, `>>`, `2>`, `2>>` (quoted ones carry marks and don't
+ * match).  Pairs of operator + filename
  * are extracted into out_red[] and the argv is compacted in place to drop
  * them.  Returns the new argc.  Sets *n_red.  Treats unrecognised forms
  * (e.g. `>` with no following arg) as literals and leaves them alone. */
@@ -1364,12 +1460,31 @@ static int extract_redirects(int argc, char **argv, redirect_t *out_red, int *n_
     return o;
 }
 
+/* Turn a raw command into argv and redirections.  Both point into `buf` and
+ * the static storage for matched file names.  Returns argc. */
+static int parse_command(const char *raw, char *buf, unsigned int bufsz,
+                         char **argv, redirect_t *red, int *n_red)
+{
+    static char glob_storage[2048];
+    expand(raw, buf, bufsz);
+    int argc = tokenize(buf, argv);
+    argc = expand_globs(argc, argv, MAX_ARGS, glob_storage, sizeof(glob_storage));
+    argc = extract_redirects(argc, argv, red, n_red);
+    for (int i = 0; i < argc; i++)   unmark(argv[i]);
+    for (int i = 0; i < *n_red; i++) unmark(red[i].path);
+    return argc;
+}
+
 /* Open each redirect's file and dup2 it onto its target fd.  Called from
  * the forked child only -- the parent never wants its own stdin/stdout
  * clobbered.  On open() failure, prints to stderr and sys_exit(1). */
 static void apply_redirects(int n_red, const redirect_t *red)
 {
     for (int i = 0; i < n_red; i++) {
+        if (red[i].path[0] == M_DUP) {
+            sys_dup2(red[i].path[1] - '0', red[i].target_fd);
+            continue;
+        }
         int fd = sys_open(red[i].path, red[i].flags);
         if (fd < 0) {
             put_s("sh: cannot open '");
@@ -1403,82 +1518,21 @@ static void apply_pending_redirects_in_child(void)
 
 /* ---------- pipeline support ---------- */
 
-static void not_found(const char *name)
-{
-    sys_write(2, "sh: ", 4);
-    sys_write(2, name, s_len(name));
-    sys_write(2, ": not found\n", 12);
-    sys_exit(127);
-}
-
-/* Re-implement run_external without the fork wrapper -- the caller is
- * already inside a forked child, so it should `execve` straight on top of
- * itself.  sys_exit(127) on failure (POSIX "command not found"). */
-static void child_exec_external(int argc, char **argv)
-{
-    if (argc == 0) sys_exit(127);
-    if (looks_like_path(argv[0])) {
-        sys_execve(argv[0], argv, vars_envp());
-        char wext[VFS_PATH_MAX];
-        unsigned int plen = s_len(argv[0]);
-        if (plen + 5 < VFS_PATH_MAX) {
-            unsigned int i;
-            for (i = 0; i < plen; i++) wext[i] = argv[0][i];
-            wext[i++] = '.'; wext[i++] = 'e'; wext[i++] = 'l'; wext[i++] = 'f'; wext[i] = '\0';
-            sys_execve(wext, argv, vars_envp());
-        }
-        not_found(argv[0]);
-    }
-    char dir_buf[VFS_PATH_MAX], path_buf[VFS_PATH_MAX];
-    for (int p = 0; shell_path_dir(p, dir_buf, sizeof(dir_buf)); p++) {
-        unsigned int dl = s_len(dir_buf);
-        unsigned int nl = s_len(argv[0]);
-        if (dl + nl + 1 >= VFS_PATH_MAX) continue;
-        unsigned int i;
-        for (i = 0; i < dl; i++) path_buf[i] = dir_buf[i];
-        for (unsigned int j = 0; j < nl; j++) path_buf[dl + j] = argv[0][j];
-        path_buf[dl + nl] = '\0';
-        if (path_exists(path_buf)) {
-            sys_execve(path_buf, argv, vars_envp());
-        }
-    }
-    if (is_makbox_applet(argv[0])) {
-        static char makbox_argv0[] = "makbox";
-        char *new_argv[MAX_ARGS + 1];
-        int new_argc = 0;
-        new_argv[new_argc++] = makbox_argv0;
-        for (int i = 0; i < argc && new_argc < MAX_ARGS; i++) new_argv[new_argc++] = argv[i];
-        new_argv[new_argc] = (char *)0;
-        for (int p = 0; shell_path_dir(p, dir_buf, sizeof(dir_buf)); p++) {
-            unsigned int dl = s_len(dir_buf);
-            if (dl + sizeof(makbox_argv0) >= VFS_PATH_MAX) continue;
-            unsigned int i;
-            for (i = 0; i < dl; i++) path_buf[i] = dir_buf[i];
-            for (i = 0; makbox_argv0[i]; i++) path_buf[dl + i] = makbox_argv0[i];
-            path_buf[dl + i] = '\0';
-            if (path_exists(path_buf)) {
-                sys_execve(path_buf, new_argv, vars_envp());
-            }
-        }
-    }
-    not_found(argv[0]);
-}
-
 /* Split `s` in-place on top-level `|` characters (treating quoted regions
  * as opaque).  Writes a NUL at each pipe and stores the resulting stage
  * pointers into `out`.  Returns the number of stages. */
 static int split_pipes(char *s, char **out, int max_stages)
 {
     int n = 0;
-    int in_single = 0, in_double = 0;
     out[n++] = s;
-    for (char *p = s; *p; p++) {
-        if (*p == '\'' && !in_double) { in_single = !in_single; continue; }
-        if (*p == '"'  && !in_single) { in_double = !in_double; continue; }
-        if (*p == '|' && !in_single && !in_double) {
+    for (char *p = s; *p; ) {
+        if (*p == '|') {
             *p = '\0';
             if (n >= max_stages) return n;
             out[n++] = p + 1;
+            p++;
+        } else {
+            p += lex_unit(p);
         }
     }
     return n;
@@ -1532,20 +1586,21 @@ static int run_pipeline(int n_stages, char *stages[])
                 sys_close(next_pipe[0]);
                 sys_close(next_pipe[1]);
             }
-            /* Tokenize this stage's string and exec. */
+            /* Redirections come after the pipe's dup2s, so an explicit `>`
+             * overrides the pipe, as in POSIX. */
+            static char text[EXPAND_MAX];
             char *args[MAX_ARGS];
-            int ac = tokenize(stages[s], args);
-            if (ac == 0) sys_exit(0);
-            static char glob_storage[2048];
-            ac = expand_globs(ac, args, MAX_ARGS, glob_storage, sizeof(glob_storage));
-            /* Per-stage redirects (e.g. `cmd1 > file | cmd2`).  Applied
-             * after the pipe-fd dup2s so an explicit `>` overrides the
-             * pipe wiring -- POSIX semantics. */
             redirect_t red[MAX_REDIRECTS];
             int n_red = 0;
-            ac = extract_redirects(ac, args, red, &n_red);
+            int ac = parse_command(stages[s], text, sizeof(text), args, red, &n_red);
+            if (ac == 0) sys_exit(0);
             apply_redirects(n_red, red);
-            child_exec_external(ac, args);
+            g_exec_in_place = 1;
+            int leave = 0, status = 0;
+            if (run_builtin(ac, args, &leave, &status))
+                sys_exit(leave ? status : g_last_status);
+            if (run_admin(ac, args)) sys_exit(g_last_status);
+            sys_exit(run_external(ac, args));
         }
         /* Parent: advance pipe bookkeeping. */
         pids[s] = pid;
@@ -1572,9 +1627,8 @@ static int run_pipeline(int n_stages, char *stages[])
  *
  * Runs one segment of a `&&` / `||` / `&` list.  Handles assignment,
  * pipelines (`|`), builtins / admin / external commands, and per-segment
- * redirects.  Updates g_last_status.  `segment` is a mutable, already-
- * variable-expanded string (the list walker handles expansion once at
- * the top of run_line for the whole line). */
+ * redirects.  Updates g_last_status.  `segment` is raw text, expanded here, so
+ * `cmd && echo $?` sees the status of `cmd`. */
 static int run_one_segment(char *segment, int *should_exit, int *exit_status)
 {
     /* Strip leading whitespace + skip comments / empty lines. */
@@ -1589,14 +1643,16 @@ static int run_one_segment(char *segment, int *should_exit, int *exit_status)
         if (nlen >= VAR_NAME_MAX) nlen = VAR_NAME_MAX - 1;
         for (int i = 0; i < nlen; i++) name[i] = segment[i];
         name[nlen] = '\0';
-        /* RHS already variable-expanded by run_line. */
-        g_last_status = (var_set(name, eq + 1) == 0) ? 0 : 1;
+        char val[EXPAND_MAX];
+        expand(eq + 1, val, sizeof(val));
+        unmark(val);
+        g_last_status = (var_set(name, val) == 0) ? 0 : 1;
         return 0;
     }
 
     /* Pipeline?  Split on top-level `|` and hand off to run_pipeline. */
     {
-        char pipe_buf[LINE_MAX];
+        char pipe_buf[SCRIPT_LINE_MAX];
         s_copy(pipe_buf, segment, sizeof(pipe_buf));
         char *stages[PIPE_MAX_STAGES];
         int n = split_pipes(pipe_buf, stages, PIPE_MAX_STAGES);
@@ -1606,18 +1662,12 @@ static int run_one_segment(char *segment, int *should_exit, int *exit_status)
         }
     }
 
+    char text[EXPAND_MAX];
     char *args[MAX_ARGS];
-    int ac = tokenize(segment, args);
-    if (ac == 0) return 0;
-
-    /* Glob expansion (storage in static scratch). */
-    static char glob_storage[2048];
-    ac = expand_globs(ac, args, MAX_ARGS, glob_storage, sizeof(glob_storage));
-
-    /* Strip redirects out of argv; spawn() will apply them post-fork. */
     redirect_t red[MAX_REDIRECTS];
     int n_red = 0;
-    ac = extract_redirects(ac, args, red, &n_red);
+    int ac = parse_command(segment, text, sizeof(text), args, red, &n_red);
+    if (ac == 0) return 0;
     set_pending_redirects(n_red, red);
 
     if (run_builtin(ac, args, should_exit, exit_status)) goto out;
@@ -1672,23 +1722,19 @@ static int run_line(const char *raw, int *should_exit, int *exit_status)
     while (*raw == ' ' || *raw == '\t') raw++;
     if (*raw == '\0' || *raw == '#') return 0;
 
-    /* Expand $VAR/$? once across the whole line so segment-level work
-     * doesn't have to re-derive values. */
-    char expanded[LINE_MAX];
-    expand(raw, expanded, sizeof(expanded));
+    char line[SCRIPT_LINE_MAX];
+    s_copy(line, raw, sizeof(line));
 
     int prev_sep = LIST_SEP_NONE;
     int prev_status = 0;
-    char *p = expanded;
+    char *p = line;
     while (*p) {
         /* Find this segment's right boundary. */
         char *seg = p;
         int next_sep = LIST_SEP_NONE;
-        int sq = 0, dq = 0;
         while (*p) {
-            if (*p == '\'' && !dq) { sq = !sq; p++; continue; }
-            if (*p == '"'  && !sq) { dq = !dq; p++; continue; }
-            if (!sq && !dq) {
+            if (*p == '&' && p > seg && p[-1] == '>') { p++; continue; }   /* >&1 */
+            if (*p == '&' || *p == '|') {
                 if (p[0] == '&' && p[1] == '&') {
                     next_sep = LIST_SEP_AND; *p = '\0'; p += 2; break;
                 }
@@ -1702,11 +1748,11 @@ static int run_line(const char *raw, int *should_exit, int *exit_status)
                  * it (the segment includes the pipe, which run_one_segment
                  * splits on internally). */
             }
-            p++;
+            p += lex_unit(p);
         }
 
-        /* Trim leading whitespace on the segment. */
         while (*seg == ' ' || *seg == '\t') seg++;
+        for (char *e = seg + s_len(seg); e > seg && (e[-1] == ' ' || e[-1] == '\t'); ) *--e = '\0';
 
         /* Decide whether to run this segment. */
         int gate_open = 1;
@@ -1723,7 +1769,8 @@ static int run_line(const char *raw, int *should_exit, int *exit_status)
                     g_last_status = 1;
                 } else if (pid == 0) {
                     int de = 0, dx = 0;
-                    char seg_copy[LINE_MAX];
+                    g_exec_in_place = 1;
+                    char seg_copy[SCRIPT_LINE_MAX];
                     s_copy(seg_copy, seg, sizeof(seg_copy));
                     run_one_segment(seg_copy, &de, &dx);
                     sys_exit(g_last_status);
@@ -1732,7 +1779,7 @@ static int run_line(const char *raw, int *should_exit, int *exit_status)
                     g_last_status = 0;     /* `cmd &` exits 0 immediately */
                 }
             } else {
-                char seg_copy[LINE_MAX];
+                char seg_copy[SCRIPT_LINE_MAX];
                 s_copy(seg_copy, seg, sizeof(seg_copy));
                 run_one_segment(seg_copy, should_exit, exit_status);
             }
@@ -1766,9 +1813,13 @@ static const char *next_statement(const char *src, char *out, unsigned int outsz
     while (*src == ' ' || *src == '\t' || *src == '\n' || *src == ';') src++;
     if (*src == '\0') return (const char *)0;
     unsigned int o = 0;
-    while (*src && *src != '\n' && *src != ';' && o + 1 < outsz) {
-        if (*src == '#') { while (*src && *src != '\n') src++; break; }
-        out[o++] = *src++;
+    while (*src && *src != '\n' && *src != ';') {
+        if (*src == '#' && (o == 0 || out[o - 1] == ' ' || out[o - 1] == '\t')) {
+            while (*src && *src != '\n') src++;
+            break;
+        }
+        for (unsigned int n = lex_unit(src); n && *src; n--, src++)
+            if (o + 1 < outsz) out[o++] = *src;
     }
     /* Trim trailing whitespace. */
     while (o > 0 && (out[o - 1] == ' ' || out[o - 1] == '\t')) o--;
@@ -1822,14 +1873,32 @@ static int match_kw(parser_t *p, const char *stmt, const char *kw)
     return 0;
 }
 
+/* Read the `do` of a loop and leave p->src at the body, which runs repeatedly.
+ * Returns 0 if there is no `do`. */
+static int expect_do(parser_t *p, char *stmt, unsigned int sz)
+{
+    const char *at = p->src;
+    if (!rb_next(p, stmt, sz) || !match_kw(p, stmt, "do")) return 0;
+    p->has_pending = 0;
+    while (*at == ' ' || *at == '\t' || *at == '\n' || *at == ';') at++;
+    p->src = at + 2;
+    return 1;
+}
+
 /* Remembers which terminator (fi/done/elif/else) the most recent
  * run_block_until() consumed, so the if/elif/else chain handler can
  * branch on it without re-tokenizing. */
 static char g_last_terminator[32] = "";
 
+/* `exit` ran inside a block: unwind, and leave the script with this status. */
+static int g_block_exit = 0;
+static int g_block_status = 0;
+/* The last run_script_buf ended with `exit`. */
+static int g_script_exited = 0;
+
 /* run_block_until: read statements until one of terminator{1,2,3} (any may
  * be NULL).  If execute, dispatch each.  Returns 0 if hit terminator,
- * -1 on unexpected EOF.  Updates p->src past the terminator. */
+ * -1 on unexpected EOF or `exit`.  Updates p->src past the terminator. */
 static int run_block_until(parser_t *p, const char *t1, const char *t2, const char *t3,
                            int execute)
 {
@@ -1851,7 +1920,7 @@ static int run_block_until(parser_t *p, const char *t1, const char *t2, const ch
         /* Sub-block keywords. */
         if (s_starts(stmt, "if ")) {
             int cond = 0;
-            (void)run_line(stmt + 3, &should_exit, &exit_status);
+            if (execute) (void)run_line(stmt + 3, &should_exit, &exit_status);
             cond = (g_last_status == 0);
             /* Expect `then` next, then body until elif/else/fi.  Accept
              * both standalone `then` and inline `then BODY` (match_kw
@@ -1868,8 +1937,10 @@ static int run_block_until(parser_t *p, const char *t1, const char *t2, const ch
                 const char *cond_stmt = rb_next(p, stmt, sizeof(stmt));
                 if (!cond_stmt) return -1;
                 int this_cond = 0;
-                (void)run_line(stmt, &should_exit, &exit_status);
-                this_cond = (g_last_status == 0);
+                if (execute && !branch_taken) {
+                    (void)run_line(stmt, &should_exit, &exit_status);
+                    this_cond = (g_last_status == 0);
+                }
                 const char *then2 = rb_next(p, stmt, sizeof(stmt));
                 if (!then2 || !match_kw(p, stmt, "then")) { put_s("sh: expected 'then'\n"); return -1; }
                 int take = (!branch_taken) && this_cond;
@@ -1892,11 +1963,10 @@ static int run_block_until(parser_t *p, const char *t1, const char *t2, const ch
             char cond_line[SCRIPT_LINE_MAX];
             s_copy(cond_line, stmt + 6, sizeof(cond_line));
             /* Expect `do`. */
-            const char *do_stmt = rb_next(p, stmt, sizeof(stmt));
-            if (!do_stmt || !match_kw(p, stmt, "do")) { put_s("sh: expected 'do'\n"); return -1; }
+            if (!expect_do(p, stmt, sizeof(stmt))) { put_s("sh: expected 'do'\n"); return -1; }
             const char *body_start = p->src;
             int entered = 0;
-            for (int iter = 0; iter < 100000; iter++) {
+            for (int iter = 0; execute && iter < 100000; iter++) {
                 (void)run_line(cond_line, &should_exit, &exit_status);
                 if (g_last_status != 0) break;
                 entered = 1;
@@ -1927,30 +1997,24 @@ static int run_block_until(parser_t *p, const char *t1, const char *t2, const ch
             p_in += 2;
             while (*p_in == ' ' || *p_in == '\t') p_in++;
             /* Expand vars in word list. */
-            char wlist[SCRIPT_LINE_MAX];
+            char wlist[EXPAND_MAX], names[EXPAND_MAX];
+            char *words[MAX_ARGS];
             expand(p_in, wlist, sizeof(wlist));
+            int nwords = tokenize(wlist, words);
+            nwords = expand_globs(nwords, words, MAX_ARGS, names, sizeof(names));
             /* Expect `do`. */
-            const char *do_stmt = rb_next(p, stmt, sizeof(stmt));
-            if (!do_stmt || !match_kw(p, stmt, "do")) { put_s("sh: for: expected 'do'\n"); return -1; }
+            if (!expect_do(p, stmt, sizeof(stmt))) { put_s("sh: for: expected 'do'\n"); return -1; }
             const char *body_start = p->src;
-            /* Iterate words. */
-            char *wp = wlist;
-            for (;;) {
-                while (*wp == ' ' || *wp == '\t') wp++;
-                if (!*wp) break;
-                char *word = wp;
-                while (*wp && *wp != ' ' && *wp != '\t') wp++;
-                char sav = *wp;
-                if (*wp) *wp = '\0';
-                var_set(vname, word);
-                if (sav) *wp = sav;
+            for (int w = 0; w < nwords; w++) {
+                unmark(words[w]);
+                if (execute) var_set(vname, words[w]);
                 p->src = body_start;
                 int rc = run_block_until(p, "done", (const char *)0, (const char *)0, execute);
                 if (rc < 0) return -1;
-                if (*wp) wp++;
+                if (!execute) break;
             }
             /* If no words, still consume body. */
-            if (!*wlist) {
+            if (nwords == 0) {
                 p->src = body_start;
                 int rc = run_block_until(p, "done", (const char *)0, (const char *)0, 0);
                 if (rc < 0) return -1;
@@ -1961,7 +2025,7 @@ static int run_block_until(parser_t *p, const char *t1, const char *t2, const ch
         if (execute) {
             int se = 0, es = 0;
             run_line(stmt, &se, &es);
-            if (se) { exit_status = es; should_exit = 1; }
+            if (se) { g_block_exit = 1; g_block_status = es; return -1; }
         }
     }
 }
@@ -1991,11 +2055,17 @@ static int run_script_buf(const char *src)
             rebuilt[o] = '\0';
             parser_t pp = {0}; pp.src = rebuilt;
             (void)run_block_until(&pp, (const char *)0, (const char *)0, (const char *)0, 1);
+            if (g_block_exit) {
+                g_block_exit = 0;
+                should_exit = 1;
+                exit_status = g_block_status;
+            }
             break;
         }
         run_line(stmt, &should_exit, &exit_status);
         if (should_exit) break;
     }
+    g_script_exited = should_exit;
     return should_exit ? exit_status : g_last_status;
 }
 
@@ -2178,16 +2248,8 @@ int main(int argc, char **argv, char **envp)
         if (n == -2) continue;
         if (n > 0) hist_push(line);
 
-        int should_exit = 0;
-        int exit_status = 0;
-        /* If the line starts a control construct, route through the script
-         * interpreter so multiline ;-split forms work at the REPL too. */
-        if (s_starts(line, "if ") || s_starts(line, "while ") || s_starts(line, "for ")) {
-            run_script_buf(line);
-        } else {
-            run_line(line, &should_exit, &exit_status);
-        }
-        if (should_exit) return exit_status;
+        int status = run_script_buf(line);
+        if (g_script_exited) return status;
     }
 
     return 0;

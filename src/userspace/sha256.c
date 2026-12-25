@@ -112,35 +112,28 @@ static void write_hex(const u8 *d, int n)
     for (int i=0;i<n;i++) { buf[0]=h[d[i]>>4]; buf[1]=h[d[i]&0xF]; write_str(buf); }
 }
 
-/* ---------- stdin reader ---------- */
-
-static u8 s_buf[65536]; static usize s_buf_len;
-static void read_stdin(void)
-{
-    s_buf_len=0; long n;
-    while (s_buf_len<sizeof(s_buf) &&
-           (n=sys_read(0,(char*)s_buf+s_buf_len,sizeof(s_buf)-s_buf_len))>0)
-        s_buf_len+=(usize)n;
-}
-
 /* ---------- main ---------- */
 
-static void hash_and_print(const u8 *data, usize len, const char *label)
+static void print_digest(sha256_ctx *c, const char *label)
 {
-    sha256_ctx c; u8 dig[32];
-    sha256_init(&c); sha256_update(&c,data,len); sha256_final(&c,dig);
+    u8 dig[32];
+    sha256_final(c,dig);
     write_hex(dig,32); write_str("  "); write_str(label); write_str("\n");
 }
 
 int main(int argc, char **argv)
 {
+    sha256_ctx c;
     if (argc < 2) {
-        read_stdin();
-        hash_and_print(s_buf, s_buf_len, "-");
+        static u8 in[4096]; long n;
+        sha256_init(&c);
+        while ((n=sys_read(0,(char*)in,sizeof(in)))>0) sha256_update(&c,in,(usize)n);
+        print_digest(&c, "-");
     } else {
         for (int i=1;i<argc;i++) {
             usize len=0; while(argv[i][len])len++;
-            hash_and_print((u8*)argv[i],len,argv[i]);
+            sha256_init(&c); sha256_update(&c,(u8*)argv[i],len);
+            print_digest(&c, argv[i]);
         }
     }
     return 0;

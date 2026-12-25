@@ -332,6 +332,18 @@ else
     fail=1
 fi
 
+echo SHELL-SMOKE: usersh-script
+exec /apps/sh.elf /src/userspace/sh-test.sh
+rc=$?
+if [ $rc -eq 0 ]
+then
+    echo SHELL-SMOKE: [PASS] usersh-script
+else
+    echo sh-test.sh check $rc failed
+    echo SHELL-SMOKE: [FAIL] usersh-script
+    fail=1
+fi
+
 # linx --dump reflows the built-in about:linx start page through the shared HTML
 # engine + line-buffer renderer (no network, no tty) -- a crash/regression guard
 # for the text browser; the full-screen UI is verified manually.

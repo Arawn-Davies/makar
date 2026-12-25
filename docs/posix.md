@@ -218,8 +218,7 @@ Known shell deviations:
 - no `case`
 - no subshell syntax
 - no true job control
-- `$` expansion currently happens before tokenization, so single quotes do not
-  fully suppress variable expansion
+- a redirection applies to a single command, not to a whole `if` or loop
 
 ## Terminal Model
 

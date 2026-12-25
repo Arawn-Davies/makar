@@ -98,7 +98,7 @@ for VAR in WORD1 WORD2 WORD3; do
 done
 ```
 
-Multi-statement lines split on `;` are supported (`if [ X ]; then A; elif [ Y ]; then B; else C; fi` works on a single line).  `# ...` comments terminate the line outside quotes.
+Multi-statement lines split on `;` are supported (`if [ X ]; then A; elif [ Y ]; then B; else C; fi` works on a single line).  A `#` at the start of a word begins a comment, outside quotes.
 
 The parser is line-oriented but can keep enough block state to handle
 multi-line `if`, `while`, and `for` forms. It is designed for deterministic
