@@ -255,8 +255,9 @@ The image provides:
 - GDB multiarch
 - filesystem tools for FAT32/ext2 image work
 
-The separate `toolchain/` directory is for static i386 musl experiments, not
-for building the kernel itself.
+The separate `toolchain/` directory builds `i686-makar-gcc`, a compiler for
+Makar programs that use the musl C library. The kernel build does not need it.
+See `toolchain/README.md`.
 
 ## Troubleshooting
 

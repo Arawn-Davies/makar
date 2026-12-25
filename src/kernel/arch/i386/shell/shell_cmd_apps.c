@@ -83,6 +83,7 @@ static void exec_task_entry(void)
         "PATH=/apps:/bin", "HOME=/root", "USER=root", "TERM=linux", NULL
     };
     elf_exec(path, argc, argv, envp);
+    task_current()->exit_status = 127;     /* only reached if it couldn't start */
 
     /* If elf_exec ever returns (it shouldn't), free + exit cleanly. */
     kfree(p);

@@ -12,9 +12,7 @@ needs the kernel to grow up substantially. The pragmatic self-host story stays
 
 ## Two goals people conflate
 
-1. **Run cross-built static-musl binaries on Makar.** This is what `toolchain/`
-   + the B work (`mmap`, auxv, startup stubs, and the pending TLS gate) chase.
-   Bounded: ~a dozen Linux syscalls + TLS and a stock `hello` runs.
+1. **Run cross-built musl programs on Makar.** Done; see [`README.md`](README.md).
 2. **Run the *toolchain* on Makar** — compile + link hosted programs in-OS
    against a real libc. This page is about #2. It's the "awful lot."
 
@@ -22,53 +20,24 @@ needs the kernel to grow up substantially. The pragmatic self-host story stays
 
 ## Where we are today
 
-- **TCC** compiles C → ELF in-OS and self-rebuilds our apps *and the kernel*.
-  That is the real, working self-host path. It needs no fork-of-GCC, no
-  dynamic linking, no threads — that's why it works on a 32 MiB kernel.
-- A **freestanding `libc.a` shim** (our own), not a real libc.
-- Kernel: Linux i386 `int 0x80` ABI **subset**; `fork`+`execve`+`wait4` (COW);
-  32 MiB heap; 256 MiB identity map; anon `mmap`; armed x87 with per-task
-  save/restore. **No** TLS (pending), futex, demand paging, swap, dynamic
-  linker, threads, or file-backed `mmap`.
+- **TCC** compiles C to ELF in-OS and rebuilds our apps *and the kernel*. That
+  is the working self-host path.
+- **`i686-makar-gcc`** on a development machine builds programs against
+  **musl**, static or dynamic, and they run on Makar.
+- In-OS, TCC still links against our own small `libc.a`, not musl.
+- Kernel: the Linux i386 calls musl needs for single-threaded programs
+  (`docs/syscalls.md`), copy-on-write `fork`, TLS, file-backed `mmap`, a dynamic
+  loader, anonymous memory filled in on first use. **No** threads or swap, and
+  program files are read in whole.
 
 ---
 
-## Tier 1 — musl as the system libc (bounded; the right next big rock)
+## Tier 1: musl as the system libc
 
-Goal: programs (and eventually parts of the toolchain) static-link against
-**musl** in-OS instead of our shim. musl is ~10× cleaner to port than glibc and
-needs no kernel threads for static linking.
-
-What the kernel must gain beyond the B prerequisites:
-
-- **TLS** (`set_thread_area` + per-task `%gs`) — B's pending gate. Hard but
-  one-time. Required by `__init_libc`.
-- **`futex`** (`SYS_futex 240`) — musl's locks (`malloc`, stdio, `__lock`) call
-  it. Single-threaded there is never contention, so a **no-op futex returning
-  0** is enough. Cheap.
-- **Broader syscall surface musl wraps** (most are thin shims over what we have
-  or easy additions): `writev`/`readv`, `pread64`/`pwrite64`, `fcntl64`,
-  `rt_sigaction`/`rt_sigprocmask`, `tgkill`/`tkill` (for `raise`/`abort`),
-  `gettid`, `set_robust_list` (stub), `clock_nanosleep`/`nanosleep`,
-  `getrandom` (or fall back to `/dev/urandom`), `madvise` (stub),
-  `sched_getaffinity` (stub → 1 CPU), `uname`, `ppoll`/`poll` (stdio rarely),
-  `mmap` file-backed (musl `fopen`+`mmap` paths — can route through our buffered
-  files initially). Most are <20 lines each or a `return 0`/`-ENOSYS` stub.
-- **`brk` + anon `mmap`** — have both; musl's mallocng uses `mmap`.
-- **errno discipline**: musl reads `-errno` in `[-4096,-1]` from `eax`. Our
-  legacy syscalls return `-1`; the musl-facing ones must return real `-errno`.
-  (The `30a-30e` wrappers already set errno; the kernel side needs the negative
-  return convention for these calls.)
-
-Then: build musl itself. Options — (a) cross-build musl headers+`libc.a` with
-our `toolchain/` and **ship it to `/usr/lib`** so in-OS programs link it; or
-(b) compile musl's source **in-OS with TCC** (musl is C89-ish; TCC can build
-most of it, though some asm/atomics need attention). (a) is far easier first.
-
-**Verdict:** Tier 1 is a real but *finite* project — call it the TLS gate +
-~30 syscall stubs/impls + an errno-convention pass + staging musl. After it, a
-large class of ordinary hosted C software static-links and runs in-OS. **This
-is the recommended direction after B.**
+The kernel side is done, and cross-built programs use it. What is left is using
+musl from *inside* Makar: ship its headers and `libc.a` next to ours, and teach
+TCC to link against them. TCC's own support for musl's headers and i386 inline
+assembly is untested here.
 
 ---
 
@@ -119,19 +88,9 @@ is itself a project. This is the "awful lot" — correctly intuited.
 
 ## Recommended path (most value per unit pain)
 
-1. **Static + dynamic musl both run in-OS. Done** (`feat/dynamic-libc`).
-   Phase 0: TLS + futex were already in; `SYS_WRITEV` (146) was the missing piece.
-   A static-musl `hello` runs end-to-end (`/apps/muslhello.elf`, gated by
-   `shell-smoke.sh: musl-static`). Phases 1–4: **dynamic linking landed** — the
-   kernel ships musl's `libc.so` + `ld-musl-i386.so.1` in `/lib`, the ELF loader
-   handles `ET_DYN`/PIE + `PT_INTERP` + a full auxv, and `SYS_MMAP2` does
-   file-backed/`MAP_FIXED` maps with `SYS_MPROTECT` for RELRO. A PIE linked
-   against the shared `libc.so` (`/apps/muslhellodyn.elf`) runs via `ld-musl`
-   (gated by `shell-smoke.sh: musl-dynamic`). See
-   `~/.claude/plans/melodic-honking-river.md`.
-2. **Tier 1: musl as the system libc** — futex no-op, the ~30 syscalls, errno
-   convention, ship musl to `/usr/lib`. Unlocks running a *lot* of real hosted
-   software in-OS. **This is the high-value milestone.**
+1. **Port programs with the cross compiler**, and add the calls they turn out
+   to need.
+2. **Tier 1: let TCC link against musl in-OS.**
 3. **Keep TCC as the in-OS compiler.** It already self-hosts the kernel; pair it
    with musl and you can build serious C in-OS without GCC.
 4. **Tier 2 (binutils) only if a specific need demands GNU `as`/`ld`.**

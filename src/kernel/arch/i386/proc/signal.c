@@ -391,6 +391,18 @@ void signal_check_user(registers_t *regs)
     if (!t)
         return;
 
+    /* A fatal signal ends the task here and now, with its files closed properly.
+     * (schedule() does it for tasks that never come this way.) */
+    for (int sig = 1; !t->unkillable && sig <= SIG_MAX; sig++) {
+        uint32_t ready = t->sig_pending & (~t->sig_mask | SIG_BIT(SIGKILL));
+        if (!(ready & SIG_BIT(sig)) || !sig_default_terminates(sig) ||
+            (sig != SIGKILL && sig_get_handler(t, sig) != SIG_DFL))
+            continue;
+        t->exit_signo  = sig;
+        t->exit_status = 128 + sig;
+        task_exit();   /* noreturn */
+    }
+
     int sig = next_caught(t);
     if (!sig)
         return;

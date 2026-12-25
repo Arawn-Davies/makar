@@ -617,7 +617,7 @@ per-CPU timers (irrelevant pre-SMP) and per-IRQ programmable priorities
 
 This section used to be speculative ("the road to fork()"); slices 15 and 16
 shipped the lot.  What follows documents how each piece is implemented today,
-plus what's still missing for a musl/dash port.
+and what programs built with musl need.
 
 ### 11.1 `fork()` via copy-on-write (slice 15)
 
@@ -773,33 +773,28 @@ now shows:
 [forktest] REAPED pid=14 status=42
 ```
 
-### 11.4 Hosted libc and musl state
+### 11.4 Programs that use musl
 
-The fork/exec/wait triad is in, and the branch adds most of the low-level
-pieces a static i386 musl binary expects during process startup:
+Static and dynamic musl programs run. What they need from the kernel beyond
+fork/exec/wait:
 
-- **ELF auxv.** `elf_exec` writes `AT_PAGESZ`, `AT_RANDOM`, and `AT_NULL`
-  after `envp`. Existing Makar crt0 code ignores this, but musl walks it.
-- **Anonymous mmap.** `SYS_MMAP2` maps zero-filled anonymous pages into a
-  per-task bump window starting at `0x90000000`; `SYS_MUNMAP` unmaps ranges.
-  File-backed mmap, `MAP_FIXED`, address reuse, and `mprotect` are still
-  absent.
+- **ELF auxv.** `elf_exec` writes a full Linux auxv after `envp`. Makar's crt0
+  ignores it; musl and its dynamic loader walk it.
+- **mmap.** Anonymous maps come from a per-task window at `0x90000000` and are
+  filled in on first use. File maps, `MAP_FIXED` and `mprotect` are what
+  musl's `ld.so` uses to load `libc.so`.
 - **TLS.** `SYS_SET_THREAD_AREA` programs GDT slot 6 and loads `%gs = 0x33`.
-  The scheduler stores TLS descriptor fields in `task_t` and restores the
-  shared GDT TLS slot for TLS-active tasks.
-- **FPU state.** The kernel initializes x87/SSE state and saves/restores a
-  512-byte FXSAVE image per task, so hosted floating-point code is no longer
-  a scheduler-corruption hazard.
-- **Startup stubs.** `exit_group`, `set_tid_address`, `rt_sigprocmask`,
-  `ioctl`, and `futex` are present as minimal compatibility paths.
-- **POSIX-shaped fd surface.** `pipe`, `dup`, `dup2`, `stat`, `fstat`,
-  `readdir`, `getpid`, and `getppid` are all exposed.
+  The scheduler keeps the descriptor in `task_t` and restores it on a switch.
+- **FPU state.** A 512-byte FXSAVE image per task.
+- **Linux calls.** `proc/syscall_linux.c`; see [`syscalls.md`](syscalls.md).
+- **`/bin/sh`.** `system()` and `popen()` run it. It is a copy of `sh.elf`.
 
-The remaining musl work is now empirical rather than architectural: compile a
-static test binary with the toolchain scaffold, run it, and fill the next
-missing syscall or ABI detail it reports. Known likely gaps include `writev`,
-full errno conventions, deeper signal-mask semantics, file-backed mmap, and
-packaging musl itself into the Makar sysroot.
+A signal whose default action ends the program takes effect before the system
+call that raised it returns. musl's `abort()` relies on this: after raising
+`SIGABRT` it runs `hlt`, which would otherwise be reported as `SIGSEGV`.
+
+There are no threads: `futex` never blocks, and `clone` only does what `fork`
+does. Building the programs is covered in `toolchain/README.md`.
 
 ### 11.5 vfork() and posix_spawn() — no longer needed
 
@@ -873,5 +868,4 @@ ktest + in-guest-test coverage.  The boot banner reports `gcc-host` /
   for IDT, GDT, TSS layout; `kernel/fork.c` for the canonical CoW fork
   implementation Makar's `task_fork` is modelled on; `arch/x86/entry/entry_32.S`
   for the kernel-stack frame shape `fork_child_iret` mirrors.
-- musl: `arch/i386/syscall_arch.h` for the syscall shim conventions a future
-  port would slot into.
+- musl: `arch/i386/syscall_arch.h` for how musl issues system calls.

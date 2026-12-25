@@ -40,7 +40,7 @@ src/kernel/include/kernel/        kernel-internal public headers
 src/kernel/include/makar_*.h      the shared kernel⇄userspace ABI (see §6)
 src/libc/                         freestanding libc → libk.a (kernel-side)
 src/userspace/                    ring-3 ELF apps + the hosted libc.a + gui_* libs
-toolchain/                        host musl cross toolchain (separate; its own README)
+toolchain/                        i686-makar-gcc, the musl cross toolchain (separate; its own README)
 tests/                            GDB boot-test suite (groups/*.py)
 docs/                             this tree; docs/kernel/*.md per subsystem
 run.sh iso.sh build.sh generate-hdd.sh getfreedoom.sh copy.sh   build/run scripts

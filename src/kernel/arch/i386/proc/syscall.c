@@ -632,6 +632,14 @@ static void syscall_run(registers_t *regs)
         while (upath[pi] && pi < sizeof(s_path) - 1) { s_path[pi] = upath[pi]; pi++; }
         s_path[pi] = '\0';
 
+        /* Trying one PATH entry after another is normal; don't have elf_exec
+         * print about each. */
+        if (!vfs_file_exists(s_path)) {
+            execve_unlock();
+            regs->eax = (uint32_t)-2;   /* -ENOENT */
+            break;
+        }
+
         uint32_t used = 0;
         int kargc = copy_strings(uargv, s_argv, EXECVE_MAX_ARGC,
                                  s_strs, sizeof(s_strs), &used);

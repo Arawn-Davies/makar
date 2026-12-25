@@ -17,7 +17,7 @@ Start here when you need implementation detail rather than a quick run command.
 | [Internals](internals.md) | Cross-cutting architecture: boot state, GDT/TSS/TLS, paging, task lifecycle, scheduler, signals, syscall dispatch, fork/exec/wait, and hosted-libc bring-up state. |
 | [Syscalls](syscalls.md) | The Linux i386-compatible syscall subset plus Makar extension numbers for terminal, framebuffer, keyboard, VFS, admin, and VT operations. |
 | [POSIX compatibility](posix.md) | Current POSIX-shaped behavior and known gaps for process, fd, VFS, memory, signals, time, shell, and libc work. |
-| [Userland libc](userland-libc.md) | The userspace libc shim, installed sysroot, header surface, TCC integration, and static-musl bring-up status. |
+| [Userland libc](userland-libc.md) | The userspace libc shim, installed sysroot, header surface, TCC integration, and programs that use musl. |
 | [TinyCC in Makar](tcc.md) | Shipped in-OS compiler, sysroot layout, supported workflows, test coverage, and current limits. |
 | [Testing](testing.md) | In-guest test modes, expected serial markers, `run.sh` entry points, and guidance for adding coverage. |
 

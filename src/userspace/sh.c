@@ -910,7 +910,7 @@ static int run_builtin(int argc, char **argv, int *should_exit, int *exit_status
     if (argc == 0) return 1;
 
     if (s_eq(argv[0], "exit")) {
-        *exit_status = (argc > 1) ? s_atoi(argv[1]) : 0;
+        *exit_status = (argc > 1) ? s_atoi(argv[1]) : g_last_status;
         if (g_login) {
             put_s("sh: cannot exit a login shell -- use `logout`, `shutdown`, or `reboot`\n");
             return 1;
@@ -1375,6 +1375,14 @@ static void apply_pending_redirects_in_child(void)
 
 /* ---------- pipeline support ---------- */
 
+static void not_found(const char *name)
+{
+    sys_write(2, "sh: ", 4);
+    sys_write(2, name, s_len(name));
+    sys_write(2, ": not found\n", 12);
+    sys_exit(127);
+}
+
 /* Re-implement run_external without the fork wrapper -- the caller is
  * already inside a forked child, so it should `execve` straight on top of
  * itself.  sys_exit(127) on failure (POSIX "command not found"). */
@@ -1391,7 +1399,7 @@ static void child_exec_external(int argc, char **argv)
             wext[i++] = '.'; wext[i++] = 'e'; wext[i++] = 'l'; wext[i++] = 'f'; wext[i] = '\0';
             sys_execve(wext, argv, vars_envp());
         }
-        sys_exit(127);
+        not_found(argv[0]);
     }
     char dir_buf[VFS_PATH_MAX], path_buf[VFS_PATH_MAX];
     for (int p = 0; shell_path_dir(p, dir_buf, sizeof(dir_buf)); p++) {
@@ -1425,7 +1433,7 @@ static void child_exec_external(int argc, char **argv)
             }
         }
     }
-    sys_exit(127);
+    not_found(argv[0]);
 }
 
 /* Split `s` in-place on top-level `|` characters (treating quoted regions
@@ -1960,7 +1968,7 @@ static int run_script_buf(const char *src)
         run_line(stmt, &should_exit, &exit_status);
         if (should_exit) break;
     }
-    return g_last_status;
+    return should_exit ? exit_status : g_last_status;
 }
 
 /* ---------- prompt ---------- */
@@ -2004,7 +2012,9 @@ int main(int argc, char **argv, char **envp)
         else if (s_eq(argv[i], "-c")) {
             /* Consume the next arg as the command string so it isn't
              * mistaken for a script path below.  Backs libc system(3). */
+            if (i + 1 < argc && s_eq(argv[i + 1], "--")) i++;   /* end of options */
             if (i + 1 < argc) cmd_string = argv[++i];
+            break;
         }
         else if (s_starts(argv[i], "--user=")) {
             s_copy(g_username, argv[i] + 7, sizeof(g_username));

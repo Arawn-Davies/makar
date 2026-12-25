@@ -200,11 +200,11 @@ static int elf_exec_locked(const char *path, int argc,
         t_writestring("exec: cannot read '");
         t_writestring(path);
         t_writestring("'\n");
-        return -1;
+        return -2;      /* -ENOENT */
     }
     if (filesz < sizeof(Elf32_Ehdr)) {
         t_writestring("exec: file too small to be ELF\n");
-        return -1;
+        return -8;      /* -ENOEXEC */
     }
 
     /* 2. Validate ELF header. */
@@ -215,38 +215,38 @@ static int elf_exec_locked(const char *path, int argc,
         ehdr->e_ident[EI_MAG2] != ELFMAG2 ||
         ehdr->e_ident[EI_MAG3] != ELFMAG3) {
         t_writestring("exec: not an ELF file\n");
-        return -1;
+        return -8;      /* -ENOEXEC */
     }
     if (ehdr->e_ident[EI_CLASS] != ELFCLASS32) {
         t_writestring("exec: not a 32-bit ELF\n");
-        return -1;
+        return -8;      /* -ENOEXEC */
     }
     if (ehdr->e_ident[EI_DATA] != ELFDATA2LSB) {
         t_writestring("exec: not little-endian ELF\n");
-        return -1;
+        return -8;      /* -ENOEXEC */
     }
     if (ehdr->e_type != ET_EXEC && ehdr->e_type != ET_DYN) {
         t_writestring("exec: not an executable ELF (ET_EXEC / ET_DYN)\n");
-        return -1;
+        return -8;      /* -ENOEXEC */
     }
     if (ehdr->e_machine != EM_386) {
         t_writestring("exec: not an i386 ELF\n");
-        return -1;
+        return -8;      /* -ENOEXEC */
     }
     if (ehdr->e_phnum == 0 || ehdr->e_phentsize < sizeof(Elf32_Phdr)) {
         t_writestring("exec: no usable program headers\n");
-        return -1;
+        return -8;      /* -ENOEXEC */
     }
     if (ehdr->e_phoff + (uint32_t)ehdr->e_phnum * ehdr->e_phentsize > filesz) {
         t_writestring("exec: program header table out of range\n");
-        return -1;
+        return -8;      /* -ENOEXEC */
     }
     /* ET_EXEC entries are absolute and must clear the low identity window.
      * ET_DYN (PIE) entries are relative -- load_base (0x50000000+) is added
      * below -- so they're legitimately small here; don't reject them. */
     if (ehdr->e_type == ET_EXEC && ehdr->e_entry < 0x10000000u) {
         t_writestring("exec: entry point in kernel window (< 256 MiB)\n");
-        return -1;
+        return -8;      /* -ENOEXEC */
     }
 
     /* 3. Create the user page directory. (Per-task fd tables make a global
@@ -255,7 +255,7 @@ static int elf_exec_locked(const char *path, int argc,
     uint32_t *pd = vmm_create_pd();
     if (!pd) {
         t_writestring("exec: vmm_create_pd failed\n");
-        return -1;
+        return -12;     /* -ENOMEM */
     }
 
     /* 4. Load base: ET_DYN (PIE) is relocatable; ET_EXEC keeps its vaddrs.
@@ -264,7 +264,7 @@ static int elf_exec_locked(const char *path, int argc,
     if (map_load_segments(pd, s_elf_buf, filesz, ehdr, load_base) != 0) {
         t_writestring("exec: bad or oversized PT_LOAD segment\n");
         vmm_free_pd(pd);
-        return -1;
+        return -8;      /* -ENOEXEC */
     }
 
     /* Save what the auxv needs from the main ehdr BEFORE the staging buffer is

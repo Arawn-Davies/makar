@@ -1,73 +1,97 @@
 #!/bin/sh
-# build-musl-cross.sh -- build the Makar hosted cross toolchain (Docker-first).
+# build-musl-cross.sh -- build Makar's hosted cross toolchain (Docker-first).
 #
-# Produces i686-linux-musl-{gcc,ld,as,ar,...} + a musl sysroot under
-# toolchain/install/.  ~30-60 min on first run; musl-cross-make downloads +
-# builds binutils, gcc, musl, gmp, mpfr, mpc itself.
+# Produces i686-makar-{gcc,ld,as,ar,...} and a musl sysroot under
+# toolchain/install/.  Takes 10-60 min; musl-cross-make downloads and builds
+# binutils, gcc, gmp, mpfr, mpc and musl.  See toolchain/README.md.
 #
-# Cross-platform by design (matches run.sh's execution strategy):
+# Strategy, as in run.sh:
 #   1. /.dockerenv present (already in a container) -> build directly
 #   2. Docker CLI available                         -> build image + run inside
-#   3. otherwise                                    -> host tools fallback
-#
-# Output binaries are static musl i386 ELFs (Linux i386 int 0x80 ABI).  Making
-# Makar *run* them is separate kernel work -- see toolchain/README.md.
+#   3. otherwise                                    -> host tools
 set -e
 
 DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 IMAGE="${MAKAR_TOOLCHAIN_IMAGE:-makar-toolchain:local}"
 DOCKER_BIN="${DOCKER_BIN:-docker}"
-MCM_URL="https://github.com/richfelker/musl-cross-make"
+TARGET=i686-makar-linux-musl
 
-# The actual build steps.  WORK is the toolchain dir (host path on the host
-# fallback, /work inside the container -- both map to the same files).
+# Pinned, so that everyone gets the same compiler.
+MCM_URL="https://github.com/richfelker/musl-cross-make"
+MCM_REV=33ed1915d66485ac9a5efd5995410bca6cd8ff26
+BINUTILS_VER=2.44
+GCC_VER=14.2.0
+MUSL_VER=1.2.6
+
+# $1 is the toolchain dir: the host path, or /work inside the container.
 do_build() {
     WORK="$1"
     SRC="$WORK/musl-cross-make"
     OUT="$WORK/install"
-    JOBS=$(nproc 2>/dev/null || echo 4)
+    # One of GCC's files takes 1.4 GB to compile, so memory limits the job count.
+    if [ -z "$JOBS" ]; then
+        JOBS=$(nproc 2>/dev/null || echo 4)
+        MEM_JOBS=$(awk '/^MemTotal/ { print int($2 / 1500000) }' /proc/meminfo 2>/dev/null || echo 4)
+        [ "$MEM_JOBS" -ge 1 ] || MEM_JOBS=1
+        [ "$JOBS" -le "$MEM_JOBS" ] || JOBS=$MEM_JOBS
+    fi
 
-    echo "==> Hosted toolchain build (i686-linux-musl) -> $OUT"
     for t in gcc g++ make wget git; do
         command -v "$t" >/dev/null 2>&1 || { echo "ERROR: missing build tool '$t'"; exit 1; }
     done
 
     if [ ! -d "$SRC/.git" ]; then
         echo "==> Cloning musl-cross-make ..."
-        git clone --depth 1 "$MCM_URL" "$SRC"
+        git clone "$MCM_URL" "$SRC"
     fi
+    git -C "$SRC" checkout -q "$MCM_REV"
+
+    # musl-cross-make applies patches/<package>/* after unpacking.
+    mkdir -p "$SRC/patches/gcc-$GCC_VER"
+    cp "$WORK/patches/gcc-$GCC_VER/"* "$SRC/patches/gcc-$GCC_VER/"
 
     cat > "$SRC/config.mak" <<EOF
-TARGET = i686-linux-musl
+TARGET = $TARGET
 OUTPUT = $OUT
-# C only for the first toolchain; trims build time.
+BINUTILS_VER = $BINUTILS_VER
+GCC_VER = $GCC_VER
+MUSL_VER = $MUSL_VER
+COMMON_CONFIG += --disable-nls CFLAGS="-O2 -g0" CXXFLAGS="-O2 -g0"
+# C only, and none of the parts that need threads or host plugins.
 GCC_CONFIG += --enable-languages=c --disable-libquadmath --disable-decimal-float
+GCC_CONFIG += --disable-lto --disable-libcc1 --disable-libgomp --disable-plugin
 EOF
 
-    echo "==> Building (binutils + gcc + musl) with -j$JOBS ..."
+    echo "==> Building $TARGET (gcc $GCC_VER, binutils $BINUTILS_VER, musl $MUSL_VER) with -j$JOBS ..."
     ( cd "$SRC" && make -j"$JOBS" && make install )
-
-    echo ""
-    echo "==> Toolchain installed: $OUT/bin/i686-linux-musl-gcc"
-    "$OUT/bin/i686-linux-musl-gcc" --version 2>/dev/null | head -1 || true
+    finish "$OUT"
 }
 
-# 1. Already inside a container -> run directly (DIR is the mounted /work).
+# Short names, and Makar's own system call numbers and structures.
+finish() {
+    for t in "$1/bin/$TARGET"-*; do
+        n=${t##*/}
+        ln -sf "$n" "$1/bin/i686-makar-${n#"$TARGET-"}"
+    done
+    if [ -d "$DIR/../src/kernel/include" ]; then
+        mkdir -p "$1/$TARGET/include/makar"
+        cp "$DIR/../src/kernel/include/"makar_*.h "$1/$TARGET/include/makar/"
+    fi
+    echo "==> Installed: $("$1/bin/i686-makar-gcc" --version | head -1)"
+}
+
 if [ -f /.dockerenv ]; then
     do_build "$DIR"
     exit 0
 fi
 
-# 2. Docker available -> build the env image, run the build inside it.
 if command -v "$DOCKER_BIN" >/dev/null 2>&1; then
     echo "==> Building toolchain image ($IMAGE) ..."
     "$DOCKER_BIN" build -t "$IMAGE" "$DIR"
-    echo "==> Running musl-cross-make inside the container ..."
-    "$DOCKER_BIN" run --rm -v "$DIR:/work" -w /work "$IMAGE" \
-        sh /work/build-musl-cross.sh
+    "$DOCKER_BIN" run --rm -e JOBS -v "$DIR/..:/repo" -w /repo/toolchain "$IMAGE" \
+        sh /repo/toolchain/build-musl-cross.sh
     exit $?
 fi
 
-# 3. No Docker -> host tools fallback.
 echo "==> Docker not found; building with host tools."
 do_build "$DIR"

@@ -296,6 +296,9 @@ install: all
 # so the ISO doesn't carry two ~29 MiB copies on an incremental rebuild.
 	rm -f $(ISODIR)/apps/*.wad $(ISODIR)/apps/*.WAD
 	cp $(PROGS) $(ISODIR)/apps/
+# system(), popen() and an SSH login all run /bin/sh.
+	mkdir -p $(ISODIR)/bin
+	cp sh.elf $(ISODIR)/bin/sh
 	cp demo.sh incore.sh rebuild-kernel.sh kend.S getwad.sh $(ISODIR)/apps/
 	cp *.bas $(ISODIR)/apps/
 # DOOM IWADs live on the XFCE-style asset path /usr/share/games/doom so DOOM

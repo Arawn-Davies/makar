@@ -789,7 +789,7 @@ _build_iso() {
     if [ -z "${CI:-}" ] && [ -f "$REPO_ROOT/getfreedoom.sh" ]; then
         bash "$REPO_ROOT/getfreedoom.sh" || true
     fi
-    # Stage the musl dynamic-linking demos (muslhello.elf + libc.so) into isodir
+    # Stage the musl test programs and libc.so into isodir
     # so the `iso test` musl smoke tests run.  Dev-only: the script self-skips if
     # the host musl cross-toolchain isn't built, and CI skips it entirely (CI's
     # ktest job is kernel-only and never runs the shell drivers).

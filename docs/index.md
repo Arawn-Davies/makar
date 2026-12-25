@@ -28,7 +28,7 @@ and [kernel rebuild guide](rebuild-kernel.md)).
 - **[Testing](testing.md)** — ktest, GDB checkpoint suite, in-guest script drivers + key-injection tests
 - **[GUI / desktop](gui.md)** — the makx window server, the `mx*` clients, the dock + tray
 - **[BASIC](basic.md)** — the C64-style integer BASIC interpreter (`basic.elf`)
-- **[Userland libc](userland-libc.md)** — current userspace libc shim and static-musl bring-up state
+- **[Userland libc](userland-libc.md)** — the in-tree libc, and programs that use musl
 - **[TinyCC in Makar](tcc.md)** — shipped in-OS compiler, sysroot, supported workflows, and limits
 - **[Rebuilding the kernel inside Makar](rebuild-kernel.md)** — `/apps/rebuild-kernel.sh`, build-origin banners, installing the freshly built kernel
 - **[Makar × Medli](makar-medli.md)** — sibling-project co-operation roadmap and VIX→VICS history

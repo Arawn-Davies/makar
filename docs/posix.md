@@ -165,6 +165,7 @@ Linux-compatible substrate. Makar now provides:
 - `exit_group`
 - `set_tid_address`
 - `ioctl` returning `-ENOTTY`
+- `/bin/sh`, for `system()` and `popen()`
 - `futex` stub for the current single-threaded bring-up assumption
 
 For **dynamic** linking the loader additionally honours `PT_INTERP`

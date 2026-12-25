@@ -974,7 +974,7 @@ static void install_write_meta(const install_params_t *p)
 }
 
 /* Copy-iterator state (BFS across the selected trees, one file per step). */
-static const char *s_gui_trees[4];
+static const char *s_gui_trees[6];
 static int         s_gui_ntrees, s_gui_tree_i, s_gui_ent_i;
 static uint32_t    s_gui_files, s_gui_total;
 static char        s_gui_dir[PATH_MAX_];
@@ -1069,6 +1069,9 @@ int install_exec_begin(const install_params_t *p)
     if (p->install_docs) s_gui_trees[s_gui_ntrees++] = "/docs";
     if (p->install_src)  s_gui_trees[s_gui_ntrees++] = "/src";
     s_gui_trees[s_gui_ntrees++] = "/usr";
+    s_gui_trees[s_gui_ntrees++] = "/bin";
+    { vfs_stat_info_t si;                        /* musl's libc.so, if shipped */
+      if (vfs_stat("/lib", &si) == 0) s_gui_trees[s_gui_ntrees++] = "/lib"; }
     s_gui_total = install_count_files();
     s_gui_tree_i = 0; s_gui_files = 0;
     s_nents = 0; s_gui_ent_i = 0;

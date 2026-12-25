@@ -43,33 +43,72 @@ else
     fail=1
 fi
 
-# Static-musl smoke (dynamic-linking epic, Phase 0): proves a *real* musl libc
-# ELF runs in-OS -- musl startup (auxv walk, set_thread_area TLS, futex locks)
-# and printf->write(1)->exit all work.  Same flat top-level `exec` shape as
-# exec-hello above (the kernel sh's `exec` doesn't survive an if/else nest).
-# The binary prints "hello from musl libc" to serial; clean exit (0) -> PASS.
-# Always staged by toolchain/build-musl-demos.sh before `iso build`/`iso test`.
+# Programs built by the hosted toolchain against musl, static and as a PIE that
+# ld-musl-i386.so.1 links with the shared libc.so: a hello, then posix.c, which
+# checks what such programs expect of the system.  They are only on the ISO if
+# the toolchain was built (toolchain/build-musl-demos.sh); 127 = not there.
 echo SHELL-SMOKE: musl-static
 exec /apps/muslhello.elf musltest
-if [ $? -eq 0 ]
+rc=$?
+if [ $rc -eq 127 ]
 then
-    echo SHELL-SMOKE: [PASS] musl-static
+    echo SHELL-SMOKE: [SKIP] musl-static
 else
-    echo SHELL-SMOKE: [FAIL] musl-static
-    fail=1
+    if [ $rc -eq 0 ]
+    then
+        echo SHELL-SMOKE: [PASS] musl-static
+    else
+        echo SHELL-SMOKE: [FAIL] musl-static
+        fail=1
+    fi
 fi
 
-# Dynamic-musl smoke (Phase 3/4): a PIE linked against musl's shared libc.so.
-# The kernel loads PT_INTERP=/lib/ld-musl-i386.so.1, which mmaps /lib/libc.so,
-# relocates, and jumps to the program -- the whole dynamic-linking runtime.
 echo SHELL-SMOKE: musl-dynamic
 exec /apps/muslhellodyn.elf musldyntest
-if [ $? -eq 0 ]
+rc=$?
+if [ $rc -eq 127 ]
 then
-    echo SHELL-SMOKE: [PASS] musl-dynamic
+    echo SHELL-SMOKE: [SKIP] musl-dynamic
 else
-    echo SHELL-SMOKE: [FAIL] musl-dynamic
-    fail=1
+    if [ $rc -eq 0 ]
+    then
+        echo SHELL-SMOKE: [PASS] musl-dynamic
+    else
+        echo SHELL-SMOKE: [FAIL] musl-dynamic
+        fail=1
+    fi
+fi
+
+echo SHELL-SMOKE: musl-posix
+exec /apps/muslposix.elf
+rc=$?
+if [ $rc -eq 127 ]
+then
+    echo SHELL-SMOKE: [SKIP] musl-posix
+else
+    if [ $rc -eq 0 ]
+    then
+        echo SHELL-SMOKE: [PASS] musl-posix
+    else
+        echo SHELL-SMOKE: [FAIL] musl-posix
+        fail=1
+    fi
+fi
+
+echo SHELL-SMOKE: musl-posix-dynamic
+exec /apps/muslposixdyn.elf
+rc=$?
+if [ $rc -eq 127 ]
+then
+    echo SHELL-SMOKE: [SKIP] musl-posix-dynamic
+else
+    if [ $rc -eq 0 ]
+    then
+        echo SHELL-SMOKE: [PASS] musl-posix-dynamic
+    else
+        echo SHELL-SMOKE: [FAIL] musl-posix-dynamic
+        fail=1
+    fi
 fi
 
 echo SHELL-SMOKE: cd-root

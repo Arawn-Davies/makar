@@ -110,8 +110,8 @@ this page — open an issue.
 
 | Term | Expansion | What it means here |
 |------|-----------|--------------------|
-| **GCC / Binutils** | GNU Compiler Collection / GNU binary utilities | The cross toolchain (`i686-elf-*`, future `i686-makar-*`). |
-| **musl / newlib** | — | Candidate hosted C libraries for a future userspace port. |
+| **GCC / Binutils** | GNU Compiler Collection / GNU binary utilities | The cross toolchains: `i686-elf-*` for the kernel, `i686-makar-*` for musl programs. |
+| **musl** | — | The C library that `i686-makar-gcc` programs use. |
 | **TinyCC (tcc)** | Tiny C Compiler | The in-OS C compiler shipped as `tcc.elf`. |
 | **ccache** | compiler cache | Speeds rebuilds; toggle with `CCACHE=0`. |
 | **sysroot** | system root | The directory tree a cross-compiler treats as `/` for headers/libs. |

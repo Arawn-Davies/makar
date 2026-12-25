@@ -17,6 +17,7 @@ kept as separate, independently-licensed *programs* (e.g. `doom.elf`) and are
 | **lwIP** | BSD-3-Clause | https://github.com/lwip-tcpip/lwip | `vendor/lwip/COPYING` | TCP/IP stack |
 | **microhash-ng** (Arawn Davies) | MIT | https://github.com/Arawn-Davies/microhash | `vendor/microhash-ng/LICENSE.txt` | `/etc/shadow` hashing and `microhash.elf` |
 | **Limine** (v12.3.0) | BSD-2-Clause | https://github.com/limine-bootloader/limine | `vendor/limine/LICENSE` | BIOS boot binaries the installer deploys |
+| **musl** (1.2.6) | MIT | https://musl.libc.org | [`LICENSES/musl.md`](LICENSES/musl.md) | C library for programs built with `i686-makar-gcc`; `/lib/libc.so` on ISOs built with that toolchain |
 | **font8x8** (D. Hepper) | Public domain | https://github.com/dhepper/font8x8 | header note | GUI/console 8×8 bitmap font (`src/userspace/font8x8.h`) |
 | **FreeDOOM** | BSD-3-Clause | https://freedoom.github.io/ | [`LICENSES/freedoom.md`](LICENSES/freedoom.md) | Freely redistributable IWAD game data (`freedoom1/2.wad`), fetched by `getfreedoom.sh` into the gitignored `wads/`; the default DOOM data so no copyrighted `DOOM.WAD` is shipped |
 
@@ -28,7 +29,6 @@ kept as separate, independently-licensed *programs* (e.g. `doom.elf`) and are
 | **ELKS** | GPLv2 | https://github.com/ghaerr/elks | Minimal libc / crt0 model; `vix` editor philosophy; NX-windowing (roadmap) |
 | **FUZIX** | GPLv2 | https://github.com/EtchedPixels/FUZIX | vi-style editor design; small-system libc porting approach |
 | **CP/M** | DRI (open-sourced 2022) | http://www.cpm.z80.de/ | Terminal-owns-screen philosophy; self-contained program model |
-| **musl libc** | MIT | https://musl.libc.org | Target libc for a future hosted userspace; syscall stub conventions |
 | **GRUB** | GPLv2 | https://www.gnu.org/software/grub/ | Bootloader; Multiboot 2 tag format |
 | **OSDev wiki** | CC-BY-SA | https://wiki.osdev.org | OS-specific toolchain, paging, descriptor tables, ACPI guidance |
 
