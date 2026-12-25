@@ -1439,6 +1439,23 @@ static void test_ide_dma(void)
     KTEST_ASSERT(ide_read_sectors((uint8_t)idx, lba, (uint8_t)SECS, readback) == 0);
     KTEST_ASSERT(memcmp(readback, save, bytes) == 0);
 
+    /* Past 128 GiB an LBA28 command drops the top bits and lands on a low
+     * sector.  Straddle the limit, then check the sectors it would alias to. */
+    const uint32_t LIMIT = 0x10000000u;
+    if (drv->size > LIMIT + SECS) {
+        uint32_t hi = LIMIT - SECS / 2u;
+        uint32_t half = bytes / 2u;
+        KTEST_ASSERT(ide_read_sectors((uint8_t)idx, 0, (uint8_t)(SECS / 2u), save) == 0);
+        KTEST_ASSERT(ide_write_sectors((uint8_t)idx, hi, (uint8_t)SECS, pattern) == 0);
+        memset(readback, 0, bytes);
+        KTEST_ASSERT(ide_read_sectors((uint8_t)idx, hi, (uint8_t)SECS, readback) == 0);
+        KTEST_ASSERT(memcmp(readback, pattern, bytes) == 0);
+        KTEST_ASSERT(ide_read_sectors((uint8_t)idx, 0, (uint8_t)(SECS / 2u), readback) == 0);
+        KTEST_ASSERT(memcmp(readback, save, half) == 0);     /* low sectors untouched */
+    } else {
+        Serial_WriteString("[ktest]   ide_dma: disk under 128 GiB, skipping LBA48 check\n");
+    }
+
     kfree(save); kfree(pattern); kfree(readback);
     ktest_summary();
 }

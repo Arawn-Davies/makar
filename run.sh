@@ -499,7 +499,8 @@ _run_ktest() {
     # skips cleanly if the disk is absent, so a stale/missing image is harmless.
     local _scratch="$REPO_ROOT/ktest-scratch.img"
     rm -f "$_scratch"
-    truncate -s 16M "$_scratch" 2>/dev/null || dd if=/dev/zero of="$_scratch" bs=1M count=16 2>/dev/null
+    # Sparse, and just over 128 GiB so the ide_dma test can cross the LBA28 limit.
+    truncate -s 129G "$_scratch" 2>/dev/null || dd if=/dev/zero of="$_scratch" bs=1M count=16 2>/dev/null
 
     if [ -n "$_qemu" ]; then
         # shellcheck disable=SC2086
@@ -535,6 +536,7 @@ _run_ktest() {
                  $QEMU_ACCEL \
                  2>/dev/null </dev/null | tee /work/ktest.log || true'
     fi
+    rm -f "$_scratch"      # sparse here, but 129 GiB to anything that copies the tree
     _check_ktest "$@"
 }
 

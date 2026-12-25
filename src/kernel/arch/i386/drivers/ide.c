@@ -1,5 +1,5 @@
 /*
- * ide.c - ATA PIO driver (28-bit LBA, polling mode).
+ * ide.c - ATA PIO/DMA driver (28-bit LBA, 48-bit past 128 GiB, polling mode).
  *
  * Supports up to four drives across two channels:
  *   Index 0: primary   master  (base 0x1F0, ctrl 0x3F6)
@@ -54,6 +54,11 @@
 #define ATA_CMD_READ_DMA    0xC8  /* Read sectors (LBA28, DMA)   */
 #define ATA_CMD_WRITE_DMA   0xCA  /* Write sectors (LBA28, DMA)  */
 #define ATA_CMD_CACHE_FLUSH 0xE7  /* Flush write cache           */
+#define ATA_CMD_READ_PIO_EXT    0x24  /* LBA48 forms of the above */
+#define ATA_CMD_WRITE_PIO_EXT   0x34
+#define ATA_CMD_READ_DMA_EXT    0x25
+#define ATA_CMD_WRITE_DMA_EXT   0x35
+#define ATA_CMD_CACHE_FLUSH_EXT 0xEA
 #define ATA_CMD_IDENTIFY    0xEC  /* Identify ATA device         */
 #define ATA_CMD_PACKET      0xA0  /* ATAPI PACKET command        */
 #define ATAPI_CMD_IDENTIFY  0xA1  /* Identify ATAPI device       */
@@ -69,6 +74,9 @@
 #define ATA_SEL_MASTER  0xA0  /* Select master (bit4=0)        */
 #define ATA_SEL_SLAVE   0xB0  /* Select slave  (bit4=1)        */
 #define ATA_SEL_LBA     0x40  /* LBA addressing mode (bit6=1)  */
+
+#define ATA_LBA28_SECTORS  0x10000000u  /* 128 GiB: first sector LBA28 can't reach */
+#define ATA_CS_LBA48       (1u << 26)   /* ide_drive_t.command_sets: LBA48 support */
 
 /* -------------------------------------------------------------------------
  * IDENTIFY response buffer byte offsets (one word = two bytes)
@@ -461,11 +469,15 @@ void ide_init(void)
                 ((uint32_t)id[IDENT_COMMANDSETS / 2 + 1] << 16);
 
             /* Use 48-bit LBA sector count when the drive supports it. */
-            if (drives[idx].command_sets & (1u << 26))
+            if (drives[idx].command_sets & ATA_CS_LBA48) {
                 drives[idx].size =
                     (uint32_t)id[IDENT_MAX_LBA_EXT / 2] |
                     ((uint32_t)id[IDENT_MAX_LBA_EXT / 2 + 1] << 16);
-            else
+                /* LBAs are 32-bit here: report a >2 TiB drive as 2 TiB rather
+                 * than as its size modulo 2 TiB. */
+                if (id[IDENT_MAX_LBA_EXT / 2 + 2] || id[IDENT_MAX_LBA_EXT / 2 + 3])
+                    drives[idx].size = 0xFFFFFFFFu;
+            } else
                 drives[idx].size =
                     (uint32_t)id[IDENT_MAX_LBA / 2] |
                     ((uint32_t)id[IDENT_MAX_LBA / 2 + 1] << 16);
@@ -485,8 +497,49 @@ void ide_init(void)
     }
 }
 
+/* True if [lba, lba+count) reaches past what a 28-bit LBA can address. */
+static int ide_needs_lba48(uint32_t lba, uint32_t count)
+{
+    return lba >= ATA_LBA28_SECTORS || count > ATA_LBA28_SECTORS - lba;
+}
+
+/* Reject a request the drive cannot address.  Truncating the LBA instead would
+ * silently redirect the transfer to a low sector. */
+static int ide_addressable(uint8_t drive_num, uint32_t lba, uint32_t count)
+{
+    if (drive_num >= IDE_MAX_DRIVES || !drives[drive_num].present)
+        return 0;
+    if (count && count - 1u > 0xFFFFFFFFu - lba)
+        return 0;
+    return !ide_needs_lba48(lba, count) ||
+           (drives[drive_num].command_sets & ATA_CS_LBA48);
+}
+
+/* HDDEVSEL value for a transfer; LBA28 keeps its top four bits here. */
+static uint8_t ide_devsel(uint8_t dr, uint32_t lba, int ext)
+{
+    return (uint8_t)((dr == 0 ? ATA_SEL_MASTER : ATA_SEL_SLAVE) |
+                     ATA_SEL_LBA | (ext ? 0u : ((lba >> 24) & 0x0Fu)));
+}
+
+/* Load the sector count and LBA registers.  For LBA48 each register is a
+ * two-deep FIFO: the high-order bytes go in first. */
+static void ide_set_lba(uint8_t ch, uint32_t lba, uint8_t count, int ext)
+{
+    if (ext) {
+        ide_write(ch, ATA_REG_SECCOUNT, 0);
+        ide_write(ch, ATA_REG_LBA0, (uint8_t)(lba >> 24));
+        ide_write(ch, ATA_REG_LBA1, 0);
+        ide_write(ch, ATA_REG_LBA2, 0);
+    }
+    ide_write(ch, ATA_REG_SECCOUNT, count);
+    ide_write(ch, ATA_REG_LBA0, (uint8_t)(lba));
+    ide_write(ch, ATA_REG_LBA1, (uint8_t)(lba >> 8));
+    ide_write(ch, ATA_REG_LBA2, (uint8_t)(lba >> 16));
+}
+
 /* -------------------------------------------------------------------------
- * ide_access – internal read/write dispatcher (LBA28, PIO polling).
+ * ide_access – internal read/write dispatcher (PIO polling).
  *
  * direction: 0 = read, 1 = write
  * ---------------------------------------------------------------------- */
@@ -505,18 +558,13 @@ static int ide_access(uint8_t direction, uint8_t drive_num,
     uint8_t  ch = drives[drive_num].channel;
     uint8_t  dr = drives[drive_num].drive;
     uint16_t *wbuf = (uint16_t *)buf;
+    int      ext = ide_needs_lba48(lba, count);
 
     /* Disable IRQs. */
     outb(channels[ch].ctrl, 0x02);
 
-    /*
-     * Send LBA28 parameters.
-     * HDDEVSEL bits: [7]=1 [6]=LBA [5]=1 [4]=drive [3:0]=LBA[27:24]
-     */
-    ide_write(ch, ATA_REG_HDDEVSEL,
-              (uint8_t)((dr == 0 ? ATA_SEL_MASTER : ATA_SEL_SLAVE) |
-                        ATA_SEL_LBA |
-                        ((lba >> 24) & 0x0F)));
+    /* HDDEVSEL bits: [7]=1 [6]=LBA [5]=1 [4]=drive [3:0]=LBA[27:24] (LBA28) */
+    ide_write(ch, ATA_REG_HDDEVSEL, ide_devsel(dr, lba, ext));
     ide_400ns_delay(ch);
 
     /* Wait for BSY to clear before writing registers. */
@@ -525,13 +573,14 @@ static int ide_access(uint8_t direction, uint8_t drive_num,
         return err;
 
     ide_write(ch, ATA_REG_FEATURES,  0x00);
-    ide_write(ch, ATA_REG_SECCOUNT,  count);
-    ide_write(ch, ATA_REG_LBA0,      (uint8_t)(lba));
-    ide_write(ch, ATA_REG_LBA1,      (uint8_t)(lba >> 8));
-    ide_write(ch, ATA_REG_LBA2,      (uint8_t)(lba >> 16));
+    ide_set_lba(ch, lba, count, ext);
 
-    ide_write(ch, ATA_REG_COMMAND,
-              direction ? ATA_CMD_WRITE_PIO : ATA_CMD_READ_PIO);
+    if (ext)
+        ide_write(ch, ATA_REG_COMMAND,
+                  direction ? ATA_CMD_WRITE_PIO_EXT : ATA_CMD_READ_PIO_EXT);
+    else
+        ide_write(ch, ATA_REG_COMMAND,
+                  direction ? ATA_CMD_WRITE_PIO : ATA_CMD_READ_PIO);
 
     for (uint8_t s = 0; s < count; s++) {
         /* Wait for the drive to assert DRQ for this sector. */
@@ -553,7 +602,8 @@ static int ide_access(uint8_t direction, uint8_t drive_num,
 
     if (direction == 1) {
         /* Flush the drive's write cache. */
-        ide_write(ch, ATA_REG_COMMAND, ATA_CMD_CACHE_FLUSH);
+        ide_write(ch, ATA_REG_COMMAND,
+                  ext ? ATA_CMD_CACHE_FLUSH_EXT : ATA_CMD_CACHE_FLUSH);
         ide_poll(ch, 0);
     }
 
@@ -583,6 +633,7 @@ static int ide_dma_ata(uint8_t direction, uint8_t drive_num,
         uint32_t secs   = remaining > DMA_ATA_CHUNK_SECS
                         ? DMA_ATA_CHUNK_SECS : remaining;
         uint16_t nbytes = (uint16_t)(secs * 512u);
+        int      ext    = ide_needs_lba48(cur_lba, secs);
 
         if (direction == 1)                       /* write: stage into bounce */
             memcpy(s_dma_buf, p, nbytes);
@@ -590,20 +641,19 @@ static int ide_dma_ata(uint8_t direction, uint8_t drive_num,
         outb(channels[ch].ctrl, 0x02);            /* nIEN: poll, no IRQs */
         bm_setup(ch, nbytes, direction == 0);     /* to_mem on read */
 
-        ide_write(ch, ATA_REG_HDDEVSEL,
-                  (uint8_t)((dr == 0 ? ATA_SEL_MASTER : ATA_SEL_SLAVE) |
-                            ATA_SEL_LBA | ((cur_lba >> 24) & 0x0F)));
+        ide_write(ch, ATA_REG_HDDEVSEL, ide_devsel(dr, cur_lba, ext));
         ide_400ns_delay(ch);
         if (ide_poll(ch, 0))
             return 1;
 
         ide_write(ch, ATA_REG_FEATURES, 0x00);
-        ide_write(ch, ATA_REG_SECCOUNT, (uint8_t)secs);
-        ide_write(ch, ATA_REG_LBA0, (uint8_t)(cur_lba));
-        ide_write(ch, ATA_REG_LBA1, (uint8_t)(cur_lba >> 8));
-        ide_write(ch, ATA_REG_LBA2, (uint8_t)(cur_lba >> 16));
-        ide_write(ch, ATA_REG_COMMAND,
-                  direction ? ATA_CMD_WRITE_DMA : ATA_CMD_READ_DMA);
+        ide_set_lba(ch, cur_lba, (uint8_t)secs, ext);
+        if (ext)
+            ide_write(ch, ATA_REG_COMMAND,
+                      direction ? ATA_CMD_WRITE_DMA_EXT : ATA_CMD_READ_DMA_EXT);
+        else
+            ide_write(ch, ATA_REG_COMMAND,
+                      direction ? ATA_CMD_WRITE_DMA : ATA_CMD_READ_DMA);
 
         if (bm_run_and_wait(ch, direction == 0))
             return 1;
@@ -620,7 +670,9 @@ static int ide_dma_ata(uint8_t direction, uint8_t drive_num,
         /* Commit the drive's write cache, exactly like the PIO path.  Without
          * this the tail of a large write (e.g. an OS install) can be lost on
          * reset on real hardware / hypervisors that honour the write cache. */
-        ide_write(ch, ATA_REG_COMMAND, ATA_CMD_CACHE_FLUSH);
+        ide_write(ch, ATA_REG_COMMAND,
+                  ide_needs_lba48(lba, count) ? ATA_CMD_CACHE_FLUSH_EXT
+                                              : ATA_CMD_CACHE_FLUSH);
         ide_poll(ch, 0);
     }
     dma_note_success();
@@ -634,6 +686,8 @@ static int ide_dma_ata(uint8_t direction, uint8_t drive_num,
 int ide_read_sectors(uint8_t drive_num, uint32_t lba, uint8_t count,
                      void *buf)
 {
+    if (!ide_addressable(drive_num, lba, count))
+        return -1;
     ide_lock();
     int r = ide_dma_ata(0, drive_num, lba, count, buf);
     if (r != 0) {
@@ -648,6 +702,8 @@ int ide_read_sectors(uint8_t drive_num, uint32_t lba, uint8_t count,
 int ide_write_sectors(uint8_t drive_num, uint32_t lba, uint8_t count,
                       const void *buf)
 {
+    if (!ide_addressable(drive_num, lba, count))
+        return -1;
     ide_lock();
     int r = ide_dma_ata(1, drive_num, lba, count, (void *)buf);
     if (r != 0) {
