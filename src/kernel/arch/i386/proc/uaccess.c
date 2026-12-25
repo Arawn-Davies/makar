@@ -27,6 +27,8 @@ static int is_reserved(const task_t *t, uint32_t a)
 {
     if (t->user_brk_base && a >= t->user_brk_base && a < t->user_brk)
         return 1;
+    if (t->user_brk && a >= USER_STACK_TOP - USER_STACK_PAGES * 0x1000u)
+        return a < USER_STACK_TOP;
     return t->mmap_next && a >= USER_MMAP_BASE && a < t->mmap_next;
 }
 
@@ -163,21 +165,25 @@ static uint32_t reg_arg(const registers_t *r, uint8_t which)
     return which == R_BX ? r->ebx : which == R_CX ? r->ecx : r->edx;
 }
 
+/* execve's argv or envp: a NULL-terminated array of strings, or NULL. */
+static int check_strv(uint32_t v)
+{
+    for (; v; v += 4u) {
+        if (!uaccess_ok(v, 4, 0)) return 0;
+        uint32_t s = *(const uint32_t *)(uintptr_t)v;
+        if (!s) break;
+        if (!uaccess_str_ok(s)) return 0;
+    }
+    return 1;
+}
+
 /* Arguments a flat table can't describe: pointers inside user memory, and
  * sizes packed into other arguments. */
 static int check_special(const registers_t *r)
 {
     switch (r->eax) {
-    case SYS_EXECVE: {
-        uint32_t argv = r->ecx;
-        if (!argv) return 1;
-        for (;; argv += 4u) {
-            if (!uaccess_ok(argv, 4, 0)) return 0;
-            uint32_t s = *(const uint32_t *)(uintptr_t)argv;
-            if (!s) return 1;
-            if (!uaccess_str_ok(s)) return 0;
-        }
-    }
+    case SYS_EXECVE:
+        return check_strv(r->ecx) && check_strv(r->edx);
     case SYS_WRITEV: {
         const uint32_t *iov = (const uint32_t *)(uintptr_t)r->ecx;
         for (uint32_t i = 0; i < r->edx; i++)

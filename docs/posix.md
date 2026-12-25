@@ -51,7 +51,7 @@ It does not currently support:
 | Feature | Status | Notes |
 |---|---|---|
 | `fork` | Present | Copy-on-write page-directory clone via `task_fork`. |
-| `execve` | Present | Replaces the current image with an ELF. `envp` is accepted but ignored. |
+| `execve` | Present | Replaces the current image with an ELF. Arguments and environment share 32 KiB (`E2BIG` beyond that). |
 | `wait4` | Present | Supports `WNOHANG`; `rusage` is ignored. |
 | `exit` | Present | Terminates the current task. |
 | `exit_group` | Stub | Same as `exit`; Makar has one userspace thread per process. |

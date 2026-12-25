@@ -409,6 +409,25 @@ static long syscall_file_pread(fd_entry_t *e, uint8_t *dst, uint64_t off, uint32
     return (long)avail;
 }
 
+/* execve: copy a NULL-terminated user string array into `strs` (shared by argv
+ * and envp; *used is the fill level) and point `out` at the copies.  Returns the
+ * count, or -1 if there are too many strings or bytes. */
+static int copy_strings(char *const *uv, char **out, int max,
+                        char *strs, uint32_t cap, uint32_t *used)
+{
+    int n = 0;
+    for (; uv && uv[n]; n++) {
+        uint32_t len = (uint32_t)strlen(uv[n]) + 1u;
+        if (n == max || len > cap - *used)
+            return -1;
+        memcpy(strs + *used, uv[n], len);
+        out[n] = strs + *used;
+        *used += len;
+    }
+    out[n] = NULL;
+    return n;
+}
+
 /* -------------------------------------------------------------------------
  * syscall_dispatch
  * ------------------------------------------------------------------------- */
@@ -476,7 +495,8 @@ static void syscall_dispatch_inner(registers_t *regs)
                 if (c->state == TASK_ZOMBIE &&
                     (want_pid < 0 || c->pid == want_pid)) {
                     if (ustatus)
-                        *ustatus = c->exit_status;
+                        *ustatus = c->exit_signo ? c->exit_signo
+                                                 : (c->exit_status & 0xFF) << 8;
                     int cpid = c->pid;
                     int child_fb = c->fb_touched;
                     c->state = TASK_DEAD;
@@ -571,20 +591,19 @@ static void syscall_dispatch_inner(registers_t *regs)
 
     /* ------------------------------------------------------------------
      * SYS_EXECVE(11): replace current task's address space with a new
-     * ELF.  EBX=path, ECX=argv (NULL-terminated), EDX=envp (ignored).
+     * ELF.  EBX=path, ECX=argv, EDX=envp (NULL-terminated; may be NULL).
      *
      * On success, elf_exec swaps CR3, frees the old PD, and iret's to
      * the new entry point -- this case never falls through.  Argv
      * strings live in the caller's about-to-be-freed user PD, so we
      * copy them into kernel scratch before invoking elf_exec.
      *
-     * Static scratch buffers are safe because syscalls are serialised
-     * (cli at entry); we never have two execves in flight at once.
+     * execve_lock() protects the static scratch buffers.
      * ------------------------------------------------------------------ */
     case SYS_EXECVE: {
         const char  *upath = (const char *)(uintptr_t)regs->ebx;
         char *const *uargv = (char *const *)(uintptr_t)regs->ecx;
-        /* envp deliberately ignored: Makar has no environment yet. */
+        char *const *uenvp = (char *const *)(uintptr_t)regs->edx;
 
         if (!upath) { regs->eax = (uint32_t)-14; break; }   /* -EFAULT */
 
@@ -594,32 +613,27 @@ static void syscall_dispatch_inner(registers_t *regs)
          * it here on the error-return path. */
         execve_lock();
 
-        enum { EXECVE_MAX_ARGC = 128, EXECVE_ARG_MAX = 256 };  /* full kernel-rebuild link line */
+        enum { EXECVE_MAX_ARGC = 256, EXECVE_MAX_ENVC = 128, EXECVE_BYTES = 32768 };
         static char  s_path[256];
-        static char  s_argbuf[EXECVE_MAX_ARGC * EXECVE_ARG_MAX];
+        static char  s_strs[EXECVE_BYTES];
         static char *s_argv[EXECVE_MAX_ARGC + 1];
+        static char *s_envp[EXECVE_MAX_ENVC + 1];
 
         /* Copy path. */
         size_t pi = 0;
         while (upath[pi] && pi < sizeof(s_path) - 1) { s_path[pi] = upath[pi]; pi++; }
         s_path[pi] = '\0';
 
-        /* Copy argv strings.  argv[0] convention is the program name;
-         * shell-side exec already supplies it that way.  Stop on first
-         * NULL pointer (POSIX argv terminator). */
-        int kargc = 0;
-        if (uargv) {
-            for (; kargc < EXECVE_MAX_ARGC; kargc++) {
-                const char *us = uargv[kargc];
-                if (!us) break;
-                char *dst = s_argbuf + kargc * EXECVE_ARG_MAX;
-                size_t i = 0;
-                while (us[i] && i < EXECVE_ARG_MAX - 1) { dst[i] = us[i]; i++; }
-                dst[i] = '\0';
-                s_argv[kargc] = dst;
-            }
+        uint32_t used = 0;
+        int kargc = copy_strings(uargv, s_argv, EXECVE_MAX_ARGC,
+                                 s_strs, sizeof(s_strs), &used);
+        int kenvc = copy_strings(uenvp, s_envp, EXECVE_MAX_ENVC,
+                                 s_strs, sizeof(s_strs), &used);
+        if (kargc < 0 || kenvc < 0) {
+            execve_unlock();
+            regs->eax = (uint32_t)-7;   /* -E2BIG */
+            break;
         }
-        s_argv[kargc] = NULL;
 
         /* A forked userspace shell child inherits the parent's task name
          * until execve replaces the image.  Rename ordinary exec targets
@@ -687,7 +701,8 @@ static void syscall_dispatch_inner(registers_t *regs)
         /* elf_exec swaps the PD and iret's to the new entry on success
          * (never returns).  Any return value here means it failed; pass
          * the negative errno back to the caller via EAX. */
-        int rc = elf_exec(s_path, kargc, (const char *const *)s_argv);
+        int rc = elf_exec(s_path, kargc, (const char *const *)s_argv,
+                          (const char *const *)s_envp);
         execve_unlock();   /* only reached when elf_exec failed (success no-returns) */
         regs->eax = (uint32_t)(int32_t)rc;
         break;

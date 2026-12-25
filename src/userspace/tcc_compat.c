@@ -121,10 +121,7 @@ void abort(void)
     while (1) {}
 }
 
-/* Hardcoded PATH -- Makar has no envp plumbing yet.  Mirrors the
- * default in sh.elf's shell_path_dir() (which falls back to "/apps"
- * when $PATH is unset).  /bin is included for forward compatibility
- * once /usr/local/bin etc. land. */
+/* Used when $PATH is unset. */
 static const char *kExecvpPath = "/apps:/bin";
 
 int execvp(const char *file, char *const argv[])
@@ -137,7 +134,8 @@ int execvp(const char *file, char *const argv[])
     }
 
     char buf[256];
-    const char *path = kExecvpPath;
+    const char *path = getenv("PATH");
+    if (!path || !*path) path = kExecvpPath;
     int last_err = ENOENT;
     while (*path) {
         const char *seg = path;
@@ -305,9 +303,8 @@ int clock_gettime(int clk, struct timespec *ts)
 int errno = 0;
 
 /* ---- environment ---------------------------------------------------- *
- * Process-local env table.  SYS_EXECVE ignores envp, so these values do
- * NOT propagate across exec -- a documented limitation (see docs/posix.md).
- * Within a process they behave like the POSIX get/set/unset/putenv family.
+ * The strings passed to execve are copied into a table on first use.  __envp
+ * then points at the table's live entries, so changes reach child programs.
  */
 #define ENV_MAX    32
 #define ENV_ENTSZ  256                  /* "NAME=value\0" */
@@ -322,8 +319,36 @@ static int env_name_match(const char *ent, const char *name, unsigned int nlen)
     return ent[nlen] == '=';
 }
 
+/* Re-list the used entries for sys_execve. */
+static void env_sync(void)
+{
+    static char *list[ENV_MAX + 1];
+    int n = 0;
+    for (int i = 0; i < ENV_MAX; i++)
+        if (s_env_used[i]) list[n++] = s_env[i];
+    list[n] = 0;
+    __envp = list;
+}
+
+static void env_init(void)
+{
+    static int done;
+    if (done) return;
+    done = 1;
+    int n = 0;
+    for (char **e = __envp; e && *e && n < ENV_MAX; e++) {
+        unsigned int len = 0;
+        while ((*e)[len]) len++;
+        if (len >= ENV_ENTSZ) continue;
+        for (unsigned int i = 0; i <= len; i++) s_env[n][i] = (*e)[i];
+        s_env_used[n++] = 1;
+    }
+    env_sync();
+}
+
 char *getenv(const char *name)
 {
+    env_init();
     if (!name) return 0;
     unsigned int nlen = 0; while (name[nlen]) nlen++;
     for (int i = 0; i < ENV_MAX; i++)
@@ -334,6 +359,7 @@ char *getenv(const char *name)
 
 int setenv(const char *name, const char *value, int overwrite)
 {
+    env_init();
     if (!name || !*name) { errno = EINVAL; return -1; }
     for (const char *p = name; *p; p++)
         if (*p == '=') { errno = EINVAL; return -1; }
@@ -359,16 +385,19 @@ int setenv(const char *name, const char *value, int overwrite)
     for (unsigned int i = 0; i < vlen; i++) *d++ = value[i];
     *d = '\0';
     s_env_used[slot] = 1;
+    env_sync();
     return 0;
 }
 
 int unsetenv(const char *name)
 {
+    env_init();
     if (!name || !*name) { errno = EINVAL; return -1; }
     unsigned int nlen = 0; while (name[nlen]) nlen++;
     for (int i = 0; i < ENV_MAX; i++)
         if (s_env_used[i] && env_name_match(s_env[i], name, nlen))
             s_env_used[i] = 0;
+    env_sync();
     return 0;
 }
 

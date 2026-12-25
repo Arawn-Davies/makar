@@ -22,7 +22,7 @@
 #include <string.h>
 
 #define USER_MMAP_BASE   0x90000000u
-#define USER_STACK_LIMIT (0xBFFF0000u - (8u * 0x1000u))  /* below ring-3 stack */
+#define USER_STACK_LIMIT (USER_STACK_TOP - USER_STACK_PAGES * 0x1000u)
 
 typedef struct {
     int       in_use;

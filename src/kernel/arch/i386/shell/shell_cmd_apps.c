@@ -79,7 +79,10 @@ static void exec_task_entry(void)
      * defer the free until elf_exec has consumed them.  Cheaper, same
      * race-freedom because nothing else writes to *this task's*
      * exec_params slot. */
-    elf_exec(path, argc, argv);
+    static const char *const envp[] = {
+        "PATH=/apps:/bin", "HOME=/root", "USER=root", "TERM=linux", NULL
+    };
+    elf_exec(path, argc, argv, envp);
 
     /* If elf_exec ever returns (it shouldn't), free + exit cleanly. */
     kfree(p);

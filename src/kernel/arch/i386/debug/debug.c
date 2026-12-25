@@ -938,6 +938,7 @@ static int kill_userspace_fault(const char *fault_type, int signo,
 
     /* Linux wstatus convention: low 7 bits = signo for signal death. */
     t->exit_status = signo & 0x7F;
+    t->exit_signo  = signo;
     task_exit();  /* noreturn -- scheduler picks another task */
 }
 
@@ -999,8 +1000,8 @@ static void cpu_exception_handler(registers_t *regs)
  * page in one interrupts-off syscall and stalling the whole system.
  *
  * Returns 1 if the fault hit a reserved-but-unmapped page in the current
- * task's heap [user_brk_base, user_brk) or anon-mmap [USER_MMAP_BASE,
- * mmap_next) window and we mapped a fresh zeroed frame; 0 otherwise (caller
+ * task's heap [user_brk_base, user_brk), anon-mmap [USER_MMAP_BASE,
+ * mmap_next) window or stack and we mapped a fresh zeroed frame; 0 otherwise (caller
  * falls through to the COW check / SIGSEGV). */
 static int try_handle_anon_fault(uint32_t fault_addr, uint32_t err_code)
 {
@@ -1017,7 +1018,9 @@ static int try_handle_anon_fault(uint32_t fault_addr, uint32_t err_code)
                    fault_addr <  t->user_brk);
     int in_mmap = (t->mmap_next && fault_addr >= USER_MMAP_BASE &&
                    fault_addr <  t->mmap_next);
-    if (!in_heap && !in_mmap)
+    int in_stack = (fault_addr < USER_STACK_TOP &&
+                    fault_addr >= USER_STACK_TOP - USER_STACK_PAGES * 0x1000u);
+    if (!in_heap && !in_mmap && !in_stack)
         return 0;                       /* genuine wild access */
 
     uint32_t phys = pmm_alloc_frame();

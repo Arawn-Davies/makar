@@ -64,6 +64,11 @@ static uint8_t s_elf_buf[ELF_BUF_MAX];
 #define AT_PAGESZ  6
 #define AT_BASE    7
 #define AT_ENTRY   9
+#define AT_UID     11
+#define AT_EUID    12
+#define AT_GID     13
+#define AT_EGID    14
+#define AT_SECURE  23
 #define AT_RANDOM  25
 #define AT_EXECFN  31
 
@@ -98,7 +103,10 @@ void execve_lock(void)
     int me = t ? t->pid : -2;
     for (;;) {
         uint32_t fl = elf_irq_save();
-        if (s_execve_owner == -1) { s_execve_owner = me; elf_irq_restore(fl); return; }
+        if (s_execve_owner == -1 || s_execve_owner == me) { s_execve_owner = me; elf_irq_restore(fl); return; }
+        /* A holder killed while it waited for the disk never unlocks. */
+        task_t *o = task_by_pid(s_execve_owner);
+        if (!o || o->state == TASK_ZOMBIE) s_execve_owner = -1;
         elf_irq_restore(fl);
         task_yield();
     }
@@ -116,8 +124,25 @@ void execve_unlock(void)
  * elf_exec
  * ------------------------------------------------------------------------- */
 
-#define ELF_MAX_ARGC  128   /* room for tcc.elf's full kernel-rebuild link line */
-#define ELF_ARG_MAX   256
+#define ELF_MAX_ARGC  256   /* room for tcc.elf's full kernel-rebuild link line */
+#define ELF_MAX_ENVC  128
+#define ELF_ARG_PAGES 8u    /* arguments, environment and auxv together */
+#define ELF_ARG_BYTES (ELF_ARG_PAGES * PAGE_SIZE)
+
+static uint8_t s_stack_img[ELF_ARG_BYTES] __attribute__((aligned(16)));
+
+/* Copy a string into the stack image below *off; its user address goes to
+ * *uaddr.  Returns 0 if it does not fit. */
+static int push_string(uint32_t *off, const char *s, uint32_t *uaddr)
+{
+    uint32_t len = (uint32_t)strlen(s) + 1u;
+    if (len > *off)
+        return 0;
+    *off -= len;
+    memcpy(s_stack_img + *off, s, len);
+    *uaddr = ELF_STACK_TOP - ELF_ARG_BYTES + *off;
+    return 1;
+}
 
 /* Map an ELF image's PT_LOAD segments into `pd` at `base + p_vaddr`, copying
  * file data from `buf` and zero-filling the rest (bss).  `base` is 0 for an
@@ -166,7 +191,8 @@ static int map_load_segments(uint32_t *pd, const uint8_t *buf, uint32_t filesz,
     return 0;
 }
 
-int elf_exec(const char *path, int argc, const char *const *argv)
+static int elf_exec_locked(const char *path, int argc,
+                           const char *const *argv, const char *const *envp)
 {
     /* 1. Read file into staging buffer. */
     uint32_t filesz = 0;
@@ -277,13 +303,12 @@ int elf_exec(const char *path, int argc, const char *const *argv)
     }
 
     /* 5b. Find PT_INTERP and copy the interpreter path out before reuse.
-     * Only an ET_DYN (PIE) image drives the dynamic linker; an ET_EXEC may
-     * still carry a vestigial PT_INTERP (TCC stamps /lib/ld-linux.so.2 on its
-     * otherwise self-contained output), which we ignore exactly as the
-     * pre-dynamic loader did -- ET_EXEC stays jump-straight-to-entry. */
+     * TCC stamps /lib/ld-linux.so.2 on self-contained ET_EXEC output, so an
+     * ET_EXEC whose interpreter does not exist starts at its own entry. */
     char interp_path[128];
     int  has_interp = 0;
-    for (int i = 0; ehdr->e_type == ET_DYN && i < (int)ehdr->e_phnum; i++) {
+    int is_dyn = ehdr->e_type == ET_DYN;
+    for (int i = 0; i < (int)ehdr->e_phnum; i++) {
         const Elf32_Phdr *ph = (const Elf32_Phdr *)
             (s_elf_buf + ehdr->e_phoff + (uint32_t)i * ehdr->e_phentsize);
         if (ph->p_type != PT_INTERP) continue;
@@ -292,7 +317,7 @@ int elf_exec(const char *path, int argc, const char *const *argv)
         if (ph->p_offset + n > filesz)          break;
         memcpy(interp_path, s_elf_buf + ph->p_offset, n);
         interp_path[n - 1] = '\0';      /* p_filesz includes the NUL */
-        has_interp = 1;
+        has_interp = is_dyn || vfs_file_exists(interp_path);
         break;
     }
 
@@ -330,143 +355,99 @@ int elf_exec(const char *path, int argc, const char *const *argv)
         at_base     = INTERP_BASE;
     }
 
-    /* 6. Map user stack (USER_STACK_PAGES pages, read-write).  Only the
-     * top page is used to write argc/argv; the rest grow downward as
-     * the program runs.  Map all pages eagerly so a deep call chain
-     * (e.g. TCC parsing sh.c) doesn't fault past the bottom. */
-    uint32_t stack_phys_top = 0;          /* physical of the highest page */
-    for (uint32_t i = 0; i < USER_STACK_PAGES; i++) {
-        uint32_t phys = pmm_alloc_frame();
-        if (phys == PMM_ALLOC_ERROR) {
+    /* 6. Map the stack pages that hold the arguments.  The rest of the
+     * USER_STACK_PAGES below them are filled in on first touch. */
+    uint32_t stack_phys[ELF_ARG_PAGES];
+    for (uint32_t i = 0; i < ELF_ARG_PAGES; i++) {
+        stack_phys[i] = pmm_alloc_frame();
+        if (stack_phys[i] == PMM_ALLOC_ERROR) {
             t_writestring("exec: out of physical memory (stack)\n");
             vmm_free_pd(pd);
             return -1;
         }
-        memset((void *)phys, 0, PAGE_SIZE);
-        uint32_t va = ELF_STACK_TOP - (i + 1) * PAGE_SIZE;
-        vmm_map_page(pd, va, phys, VMM_FLAG_USER | VMM_FLAG_WRITABLE);
-        if (i == 0) stack_phys_top = phys;
+        memset((void *)stack_phys[i], 0, PAGE_SIZE);
+        vmm_map_page(pd, ELF_STACK_TOP - ELF_ARG_BYTES + i * PAGE_SIZE,
+                     stack_phys[i], VMM_FLAG_USER | VMM_FLAG_WRITABLE);
     }
-    uint32_t stack_phys = stack_phys_top;
-    uint32_t stack_virt = ELF_STACK_TOP - PAGE_SIZE;   /* top page = 0xBFFEF000 */
 
     /*
-     * Build the initial user stack following the Linux i386 / ELKS / Fuzix ABI
-     * so that standard crt0 code works unchanged:
+     * Build the initial stack in a kernel buffer, then copy it out: the user
+     * pages are not contiguous in physical memory.  Layout (Linux i386 ABI):
      *
-     *   high addr (ELF_STACK_TOP)
-     *     argv strings, NUL-terminated, packed from the top
-     *     [4-byte aligned gap]
-     *     envp[0] = NULL            (empty environment)
-     *     argv[argc] = NULL
-     *     argv[argc-1]  ...  argv[0]
-     *   [initial_esp]:  argc        <- _start reads this
-     *   low addr (stack grows down from initial_esp)
-     *
-     * _start reads argc from [esp], computes argv as &[esp+4], and calls
-     * main(argc, argv, envp) conventionally.
+     *   ELF_STACK_TOP
+     *     argv and envp strings
+     *     16 random bytes for AT_RANDOM
+     *     auxv pairs ... AT_NULL
+     *     envp[0..] NULL
+     *     argv[0..] NULL
+     *   [initial_esp]: argc
      */
+    uint32_t envc = 0;
     if (argc < 0) argc = 0;
     if (argc > ELF_MAX_ARGC) argc = ELF_MAX_ARGC;
+    while (envp && envc < ELF_MAX_ENVC && envp[envc]) envc++;
 
-    uint8_t  *spage = (uint8_t *)stack_phys;
-    uint32_t  off   = PAGE_SIZE;          /* byte offset from spage[0], grows down */
-    uint32_t  uargv[ELF_MAX_ARGC + 1];   /* virtual addresses of argv strings      */
+    uint32_t off = ELF_ARG_BYTES;
+    static uint32_t s_uargv[ELF_MAX_ARGC], s_uenvp[ELF_MAX_ENVC];
+    const uint32_t img_virt = ELF_STACK_TOP - ELF_ARG_BYTES;
+    int fits = 1;
 
-    /* Pack argv strings from the top of the page downward. */
-    for (int i = argc - 1; i >= 0; i--) {
-        const char *s = (argv && argv[i]) ? argv[i] : "";
-        uint32_t len = 0;
-        while (s[len] && len < (uint32_t)(ELF_ARG_MAX - 1))
-            len++;
-        if (off < len + 1u) {
-            /* Strings overflow the page - truncate argument list. */
-            argc = i;
-            break;
-        }
-        off -= len + 1u;
-        memcpy(spage + off, s, len);
-        spage[off + len] = '\0';
-        uargv[i] = stack_virt + off;
+    for (int i = argc - 1; i >= 0 && fits; i--)
+        fits = push_string(&off, argv && argv[i] ? argv[i] : "", &s_uargv[i]);
+    for (int i = (int)envc - 1; i >= 0 && fits; i--)
+        fits = push_string(&off, envp[i], &s_uenvp[i]);
+
+    const uint32_t auxv[][2] = {
+        { AT_PHDR,   at_phdr },
+        { AT_PHENT,  at_phent },
+        { AT_PHNUM,  at_phnum },
+        { AT_PAGESZ, PAGE_SIZE },
+        { AT_BASE,   at_base },        /* where ld.so itself was loaded */
+        { AT_ENTRY,  entry_main },
+        { AT_UID,    0 }, { AT_EUID, 0 }, { AT_GID, 0 }, { AT_EGID, 0 },
+        { AT_SECURE, 0 },
+        { AT_RANDOM, 0 },              /* patched below */
+        { AT_EXECFN, argc > 0 ? s_uargv[0] : 0u },
+        { AT_NULL,   0 },
+    };
+    const uint32_t words = 1u + (uint32_t)argc + 1u + envc + 1u + sizeof(auxv) / 4u;
+    if (!fits || off < 16u + 16u + words * 4u) {
+        t_writestring("exec: argument list too long\n");
+        vmm_free_pd(pd);
+        return -7;                     /* -E2BIG */
     }
 
-    /* 16 bytes of entropy for AT_RANDOM (musl reads it for the stack/TLS
-     * canary).  Packed in the string area above the pointer table. */
-    uint32_t rand_ptr = 0;
-    if (off >= 16u) {
-        off -= 16u;
+    off -= 16u;
+    uint32_t rand_ptr = img_virt + off;
+    {
         uint32_t seed = timer_get_ticks() ^ 0x9E3779B9u;
         for (int i = 0; i < 16; i++) {
             seed = seed * 1103515245u + 12345u;
-            spage[off + i] = (uint8_t)(seed >> 16);
+            s_stack_img[off + i] = (uint8_t)(seed >> 16);
         }
-        rand_ptr = stack_virt + off;
     }
 
-    /* Align down to 4 bytes before writing pointer-sized values. */
-    off &= ~3u;
-
-    /*
-     * Minimum space below 'off' for the pointer table + argc:
-     *   18 words  auxv: PHDR/PHENT/PHNUM/PAGESZ/BASE/ENTRY/RANDOM/EXECFN/NULL
-     *   1 word    envp[0]=NULL
-     *   1 word    argv[argc]=NULL
-     *   argc words  argv[0..argc-1]
-     *   1 word    argc
-     */
-    uint32_t needed = (uint32_t)(argc + 21) * 4u;
-    if (off < needed) {
-        /* Pathological case - give up on arguments rather than corrupt memory. */
-        argc = 0;
-        off  = PAGE_SIZE & ~3u;
+    /* The ABI wants ESP 16-byte aligned at entry. */
+    off = (off - words * 4u) & ~15u;
+    uint32_t *w = (uint32_t *)(s_stack_img + off);
+    *w++ = (uint32_t)argc;
+    for (int i = 0; i < argc; i++) *w++ = s_uargv[i];
+    *w++ = 0;
+    for (uint32_t i = 0; i < envc; i++) *w++ = s_uenvp[i];
+    *w++ = 0;
+    for (uint32_t i = 0; i < sizeof(auxv) / sizeof(auxv[0]); i++) {
+        *w++ = auxv[i][0];
+        *w++ = (auxv[i][0] == AT_RANDOM) ? rand_ptr : auxv[i][1];
     }
 
-    /* Full System V i386 auxv, highest addr -> lowest (AT_NULL terminates);
-     * each entry is {a_type, a_val} with a_type at the lower address.  The
-     * dynamic linker reads AT_PHDR/PHENT/PHNUM (the program's own headers),
-     * AT_BASE (where ld.so itself was loaded) and AT_ENTRY (the program entry).
-     * Static musl only needs AT_RANDOM + AT_PAGESZ.  AT_EXECFN = argv[0]. */
-    uint32_t execfn = (argc > 0) ? uargv[0] : 0u;
-    off -= 4u; *(uint32_t *)(spage + off) = 0u;          /* AT_NULL    val  */
-    off -= 4u; *(uint32_t *)(spage + off) = AT_NULL;     /* AT_NULL    type */
-    off -= 4u; *(uint32_t *)(spage + off) = execfn;      /* AT_EXECFN  val  */
-    off -= 4u; *(uint32_t *)(spage + off) = AT_EXECFN;   /* AT_EXECFN  type */
-    off -= 4u; *(uint32_t *)(spage + off) = rand_ptr;    /* AT_RANDOM  val  */
-    off -= 4u; *(uint32_t *)(spage + off) = AT_RANDOM;   /* AT_RANDOM  type */
-    off -= 4u; *(uint32_t *)(spage + off) = entry_main;  /* AT_ENTRY   val  */
-    off -= 4u; *(uint32_t *)(spage + off) = AT_ENTRY;    /* AT_ENTRY   type */
-    off -= 4u; *(uint32_t *)(spage + off) = at_base;     /* AT_BASE    val  */
-    off -= 4u; *(uint32_t *)(spage + off) = AT_BASE;     /* AT_BASE    type */
-    off -= 4u; *(uint32_t *)(spage + off) = PAGE_SIZE;   /* AT_PAGESZ  val  */
-    off -= 4u; *(uint32_t *)(spage + off) = AT_PAGESZ;   /* AT_PAGESZ  type */
-    off -= 4u; *(uint32_t *)(spage + off) = at_phnum;    /* AT_PHNUM   val  */
-    off -= 4u; *(uint32_t *)(spage + off) = AT_PHNUM;    /* AT_PHNUM   type */
-    off -= 4u; *(uint32_t *)(spage + off) = at_phent;    /* AT_PHENT   val  */
-    off -= 4u; *(uint32_t *)(spage + off) = AT_PHENT;    /* AT_PHENT   type */
-    off -= 4u; *(uint32_t *)(spage + off) = at_phdr;     /* AT_PHDR    val  */
-    off -= 4u; *(uint32_t *)(spage + off) = AT_PHDR;     /* AT_PHDR    type */
+    for (uint32_t i = 0; i < ELF_ARG_PAGES; i++)
+        if (off < (i + 1) * PAGE_SIZE)
+            memcpy((void *)stack_phys[i], s_stack_img + i * PAGE_SIZE, PAGE_SIZE);
 
-    /* envp[0] = NULL (empty environment). */
-    off -= 4u; *(uint32_t *)(spage + off) = 0u;
+    uint32_t initial_esp = img_virt + off;
 
-    /* argv[argc] = NULL sentinel. */
-    off -= 4u; *(uint32_t *)(spage + off) = 0u;
-
-    /* argv[0..argc-1] pointers (argv[argc-1] written first → argv[0] at lowest). */
-    for (int i = argc - 1; i >= 0; i--) {
-        off -= 4u;
-        *(uint32_t *)(spage + off) = uargv[i];
-    }
-
-    /* argc - _start reads this at the initial ESP. */
-    off -= 4u;
-    *(uint32_t *)(spage + off) = (uint32_t)argc;
-
-    uint32_t initial_esp = stack_virt + off;
-
-    /* argv has now been fully packed onto the new task's stack; the caller's
-     * execve scratch is free to reuse, so drop the execve lock before the
-     * no-return ring3 entry (no-op for non-SYS_EXECVE callers). */
+    /* Everything now lives in the new address space, so the shared buffers are
+     * free; ring3_enter does not return. */
     execve_unlock();
 
     /* 7. Activate the address space and enter ring 3.
@@ -488,4 +469,13 @@ int elf_exec(const char *path, int argc, const char *const *argv)
     if (old_pd && old_pd != paging_kernel_pd())
         vmm_free_pd(old_pd);
     ring3_enter(enter_entry, initial_esp);   /* interp (dynamic) or program entry */
+}
+
+int elf_exec(const char *path, int argc, const char *const *argv,
+             const char *const *envp)
+{
+    execve_lock();
+    int rc = elf_exec_locked(path, argc, argv, envp);
+    execve_unlock();
+    return rc;
 }

@@ -90,12 +90,14 @@ typedef struct {
  * user stack following the i386 cdecl ABI, and transfers control via
  * ring3_enter().  Never returns on success; returns -1 on any error.
  *
+ * envp is a NULL-terminated array of "NAME=value" strings, or NULL.
  * argc/argv are passed to the process exactly as they reach main():
  *   argv[0] is conventionally the program name (typically the path).
  *
  * All PT_LOAD segment virtual addresses must be >= 0x10000000.
  */
-int elf_exec(const char *path, int argc, const char *const *argv);
+int elf_exec(const char *path, int argc, const char *const *argv,
+             const char *const *envp);
 
 /*
  * execve serialization lock.  SYS_EXECVE takes execve_lock() before filling its

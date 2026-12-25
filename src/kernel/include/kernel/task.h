@@ -63,6 +63,7 @@ typedef struct task {
      * Filled in by SYS_EXIT before transitioning to TASK_ZOMBIE; read by
      * a wait4-ing parent via SYS_WAIT4. */
     int           exit_status;
+    int           exit_signo;   /* signal that killed the task, 0 = it exited */
 
     /* --- user memory --- */
     uint32_t      user_brk;  /* current user-space heap break (0 = not a user process) */

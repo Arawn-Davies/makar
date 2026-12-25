@@ -3094,7 +3094,7 @@ static int s_echo_argc = 2;
 
 static void elf_exec_task_entry(void)
 {
-    elf_exec("/apps/echo.elf", s_echo_argc, s_echo_argv);
+    elf_exec("/apps/echo.elf", s_echo_argc, s_echo_argv, NULL);
     task_exit();
 }
 
@@ -3173,7 +3173,7 @@ static void hello_arg_entry(void)
     Serial_WriteString("[ktest]   >>> elf_exec(\"hello.elf\", argc=2, argv=[\"hello\",\"tester\"])\n");
     Serial_WriteString("[ktest]   ----- BEGIN RING 3 OUTPUT -----\n");
 
-    elf_exec("/apps/hello.elf", s_hello_argc, s_hello_argv);
+    elf_exec("/apps/hello.elf", s_hello_argc, s_hello_argv, NULL);
 
     /* Only reached on elf_exec failure (e.g. file missing). On success the
      * ring-3 program returns via SYS_EXIT, which calls task_exit() directly

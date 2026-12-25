@@ -57,7 +57,7 @@ without a detailed errno. Check the wrapper before assuming Linux parity.
 | 5 | `SYS_OPEN` | `path, flags, mode` | mode ignored; read-only disk files are lazy (page-cached); missing file w/o `O_CREAT` → `-ENOENT` (musl `ld.so` walks its search path on this) |
 | 6 | `SYS_CLOSE` | `fd` | closes and flushes |
 | 10 | `SYS_UNLINK` | `path` | delete file |
-| 11 | `SYS_EXECVE` | `path, argv, envp` | envp ignored |
+| 11 | `SYS_EXECVE` | `path, argv, envp` | argv and envp share 32 KiB; `-E2BIG` beyond |
 | 12 | `SYS_CHDIR` | `path` | per-task cwd |
 | 19 | `SYS_LSEEK` | `fd, offset, whence` | `SEEK_SET/CUR/END` |
 | 20 | `SYS_GETPID` | none | current task pid |

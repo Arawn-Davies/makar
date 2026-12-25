@@ -41,7 +41,8 @@ echo $?              # last command's exit status (0 on success, 127 unknown)
                      # For `exec <elf>` lines, $? reflects the child's
                      # SYS_EXIT value (low 8 bits) via shell_last_exec_status();
                      # builtins yield $?=0 (no failure-status threading yet).
-env                  # dump the table
+export NAME[=VAL]    # pass a variable to child programs
+env                  # list the exported variables
 unset NAME [...]     # remove vars
 ```
 
@@ -120,7 +121,7 @@ The `sh` builtin writes the script's final `$?` to serial as `sh: exit=N` so tes
 |---|---|
 | `sh PATH` | Run a script file (path on the VFS). |
 | `read VAR` | One line of input → `VAR`. |
-| `env` / `unset` | Variable table dump / remove. |
+| `export` / `env` / `unset` | Mark for child programs / list exported / remove. `PATH`, `HOME`, `USER` and `TERM` are exported by default. |
 | `[ ... ]` | Test (also usable interactively). |
 | `sleep N` | Busy-yield N seconds (250 Hz PIT). |
 | `true` / `false` | POSIX status helpers. |

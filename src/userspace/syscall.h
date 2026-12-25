@@ -179,7 +179,13 @@ static inline int sys_fork(void)
  * not implemented (always pass NULL / ignored). */
 static inline int sys_wait4(int pid, int *status, int options)
 {
-    return (int)syscall3(SYS_WAIT4, (long)pid, (long)status, (long)options);
+    int ws = 0;
+    int r = (int)syscall3(SYS_WAIT4, (long)pid, (long)&ws, (long)options);
+    /* The kernel reports a Linux wait status.  Callers here want what $? shows:
+     * the exit code, or 128 + the signal that killed the child. */
+    if (r > 0 && status)
+        *status = (ws & 0x7F) ? 128 + (ws & 0x7F) : (ws >> 8) & 0xFF;
+    return r;
 }
 
 /* wait(2): POSIX shorthand for wait4(-1, status, 0). */
@@ -190,15 +196,17 @@ static inline int sys_wait(int *status)
 
 /* execve(2): replace the calling task's address space with the ELF at
  * `path`.  argv is a NULL-terminated array of pointers to argument
- * strings (POSIX convention; argv[0] is the program name).  envp is
- * currently ignored by the kernel -- pass NULL.
+ * strings (POSIX convention; argv[0] is the program name).  envp is an array
+ * of "NAME=value" strings; NULL passes on the caller's own environment.
  *
  * On success this call does NOT return: control resumes at the new
  * ELF's entry point with argc/argv/envp on the user stack.  On failure
  * (file not found, malformed ELF, OOM) returns negative errno and the
  * original address space is still active. */
+extern char **__envp;               /* set by crt0 */
 static inline int sys_execve(const char *path, char *const argv[], char *const envp[])
 {
+    if (!envp) envp = __envp;
     return (int)syscall3(SYS_EXECVE, (long)path, (long)argv, (long)envp);
 }
 

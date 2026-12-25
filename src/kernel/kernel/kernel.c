@@ -184,7 +184,7 @@ void statusbar_entry(void)
 	                   ? "/mnt/cdrom/apps/statusbar.elf"
 	                   : "/apps/statusbar.elf";
 	const char *argv[2] = { "statusbar", NULL };
-	elf_exec(path, 1, argv);
+	elf_exec(path, 1, argv, NULL);
 	/* exec failed (missing/broken ELF): idle harmlessly, no status bar. */
 	for (;;)
 		task_yield();

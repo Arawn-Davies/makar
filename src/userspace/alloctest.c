@@ -227,7 +227,7 @@ int main(int argc, char **argv, char **envp)
         if (x != 42 || y != -7) return fail("sscanf ints");
         if (word[0] != 'b' || word[5] != 'a' || word[6] != '\0') return fail("sscanf string");
 
-        if (getenv("PATH") != 0) return fail("getenv should miss");
+        if (getenv("NO_SUCH_VAR") != 0) return fail("getenv should miss");
     }
     srl("[alloctest] strdup/qsort/sscanf/getenv ok\n");
 

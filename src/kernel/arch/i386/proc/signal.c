@@ -180,6 +180,7 @@ void sig_deliver(struct task *t)
             /* Mirror task_exit's zombie decision so a wait4-ing ring-3
              * parent can reap us (and reclaim keyboard focus); status is
              * the POSIX 128+signo shell convention. */
+            t->exit_signo = SIGKILL;
             task_terminate(t, 128 + SIGKILL);
             Serial_WriteString("[signal] pid=");
             Serial_WriteDec((uint32_t)t->pid);
@@ -208,6 +209,7 @@ void sig_deliver(struct task *t)
                 /* Mirror task_exit's zombie decision so a wait4-ing ring-3
                  * parent reaps us and reclaims keyboard focus; status is
                  * the POSIX 128+signo shell convention (e.g. SIGINT -> 130). */
+                t->exit_signo = sig;
                 task_terminate(t, 128 + sig);
                 Serial_WriteString("[signal] pid=");
                 Serial_WriteDec((uint32_t)t->pid);
@@ -328,6 +330,7 @@ void signal_check_user(registers_t *regs)
             Serial_WriteDec((uint32_t)t->pid);
             Serial_WriteString("\n");
             t->exit_status = SIGSEGV;
+            t->exit_signo  = SIGSEGV;
             task_exit();   /* noreturn */
         }
         sigframe_t *uf = (sigframe_t *)(uintptr_t)base;

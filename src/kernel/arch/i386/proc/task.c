@@ -278,6 +278,7 @@ task_t *task_create(const char *name, void (*entry)(void))
     t->pid         = next_pid++;
     t->parent_pid  = current_task ? current_task->pid : 0;
     t->exit_status = 0;
+    t->exit_signo  = 0;
     ipc_task_init(t);   /* reset IPC state (covers reused slots too) */
     t->kticks      = 0;
     t->unkillable  = 0;     /* default: ordinary task, no protection   */
@@ -411,6 +412,7 @@ task_t *task_fork(registers_t *parent_regs)
     t->pid         = next_pid++;
     t->parent_pid  = current_task->pid;       /* fork: parent is the caller */
     t->exit_status = 0;
+    t->exit_signo  = 0;
     t->kticks      = 0;
     t->unkillable  = 0;
     /* A freshly forked child has drawn nothing yet, so it must NOT inherit the

@@ -39,7 +39,7 @@
 #define SCRIPT_LINE_MAX 1024     /* loops/conditionals can accumulate */
 #define MAX_ARGS        64       /* generous: glob may explode tokens */
 #define HIST_MAX        16
-#define VAR_MAX         32
+#define VAR_MAX         64
 #define VAR_NAME_MAX    32
 #define VAR_VAL_MAX     192
 #define VFS_PATH_MAX    256
@@ -125,7 +125,7 @@ static void ignore_login_shell_signals(void)
 
 /* ---------- variable table ---------- */
 
-typedef struct { char name[VAR_NAME_MAX]; char val[VAR_VAL_MAX]; } var_t;
+typedef struct { char name[VAR_NAME_MAX]; char val[VAR_VAL_MAX]; int exported; } var_t;
 static var_t        g_vars[VAR_MAX];
 static unsigned int g_var_count   = 0;
 static int          g_last_status = 0;
@@ -159,6 +159,7 @@ static int var_set(const char *name, const char *val)
     if (g_var_count >= VAR_MAX) return -1;
     s_copy(g_vars[g_var_count].name, name, VAR_NAME_MAX);
     s_copy(g_vars[g_var_count].val,  val,  VAR_VAL_MAX);
+    g_vars[g_var_count].exported = 0;
     g_var_count++;
     return 0;
 }
@@ -172,6 +173,51 @@ static int var_unset(const char *name)
         }
     }
     return -1;
+}
+
+/* Export a variable to child programs, creating it empty if need be. */
+static int var_export(const char *name)
+{
+    if (!var_get(name) && var_set(name, "") != 0) return -1;
+    for (unsigned int i = 0; i < g_var_count; i++)
+        if (s_eq(g_vars[i].name, name)) g_vars[i].exported = 1;
+    return 0;
+}
+
+/* Take over the environment this shell was started with. */
+static void vars_import(char **envp)
+{
+    for (; envp && *envp; envp++) {
+        char name[VAR_NAME_MAX];
+        unsigned int n = 0;
+        while ((*envp)[n] && (*envp)[n] != '=' && n < VAR_NAME_MAX - 1) {
+            name[n] = (*envp)[n];
+            n++;
+        }
+        name[n] = '\0';
+        if ((*envp)[n] == '=' && var_set(name, *envp + n + 1) == 0)
+            var_export(name);
+    }
+}
+
+/* The exported variables as an envp array.  Called in a forked child just
+ * before execve, so one static buffer is enough. */
+static char **vars_envp(void)
+{
+    static char  buf[VAR_MAX][VAR_NAME_MAX + VAR_VAL_MAX];
+    static char *list[VAR_MAX + 1];
+    unsigned int n = 0;
+    for (unsigned int i = 0; i < g_var_count; i++) {
+        if (!g_vars[i].exported) continue;
+        unsigned int l = s_len(g_vars[i].name);
+        s_copy(buf[n], g_vars[i].name, VAR_NAME_MAX);
+        buf[n][l] = '=';
+        s_copy(buf[n] + l + 1, g_vars[i].val, VAR_VAL_MAX);
+        list[n] = buf[n];
+        n++;
+    }
+    list[n] = (char *)0;
+    return list;
 }
 
 static void status_str(char *out, int v)
@@ -382,7 +428,7 @@ static int tab_collect_commands(const char *leaf, tab_match_t *out)
     int n = 0;
     unsigned int leaf_len = s_len(leaf);
     static const char *builtins[] = {
-        "exit", "logout", "cd", "pwd", "env", "unset", "read", "true", "false",
+        "exit", "logout", "cd", "pwd", "env", "export", "unset", "read", "true", "false",
         "sleep", "[", "history", "hostname", "clear", "exec", "sh", ".",
         "shutdown", "reboot", "eject", "setmode", "fgcol", "bgcol",
         "mount", "umount", "mkfs.ext2", "mkfs.fat32", "sched_quantum",
@@ -909,9 +955,24 @@ static int run_builtin(int argc, char **argv, int *should_exit, int *exit_status
     }
     if (s_eq(argv[0], "env")) {
         for (unsigned int i = 0; i < g_var_count; i++) {
+            if (!g_vars[i].exported) continue;
             put_s(g_vars[i].name); put_c('='); put_s(g_vars[i].val); put_c('\n');
         }
         g_last_status = 0;
+        return 1;
+    }
+    if (s_eq(argv[0], "export")) {
+        g_last_status = 0;
+        for (int i = 1; i < argc; i++) {
+            char *eq = argv[i];
+            while (*eq && *eq != '=') eq++;
+            int assign = (*eq == '=');
+            if (assign) *eq = '\0';
+            if ((assign && var_set(argv[i], eq + 1) != 0) || var_export(argv[i]) != 0) {
+                put_s("export: invalid name\n");
+                g_last_status = 1;
+            }
+        }
         return 1;
     }
     if (s_eq(argv[0], "unset")) {
@@ -1053,7 +1114,7 @@ static int spawn(const char *path, char **argv)
     if (pid < 0) { put_s("sh: fork failed\n"); return 1; }
     if (pid == 0) {
         apply_pending_redirects_in_child();
-        sys_execve(path, argv, (char *const *)0);
+        sys_execve(path, argv, vars_envp());
         sys_exit(127);
     }
     int status = 0;
@@ -1069,7 +1130,7 @@ static int spawn_background(const char *path, char **argv)
     if (pid < 0) { put_s("sh: fork failed\n"); return 1; }
     if (pid == 0) {
         apply_pending_redirects_in_child();
-        sys_execve(path, argv, (char *const *)0);
+        sys_execve(path, argv, vars_envp());
         sys_exit(127);
     }
     jobs_add(pid);
@@ -1321,14 +1382,14 @@ static void child_exec_external(int argc, char **argv)
 {
     if (argc == 0) sys_exit(127);
     if (looks_like_path(argv[0])) {
-        sys_execve(argv[0], argv, (char *const *)0);
+        sys_execve(argv[0], argv, vars_envp());
         char wext[VFS_PATH_MAX];
         unsigned int plen = s_len(argv[0]);
         if (plen + 5 < VFS_PATH_MAX) {
             unsigned int i;
             for (i = 0; i < plen; i++) wext[i] = argv[0][i];
             wext[i++] = '.'; wext[i++] = 'e'; wext[i++] = 'l'; wext[i++] = 'f'; wext[i] = '\0';
-            sys_execve(wext, argv, (char *const *)0);
+            sys_execve(wext, argv, vars_envp());
         }
         sys_exit(127);
     }
@@ -1342,7 +1403,7 @@ static void child_exec_external(int argc, char **argv)
         for (unsigned int j = 0; j < nl; j++) path_buf[dl + j] = argv[0][j];
         path_buf[dl + nl] = '\0';
         if (path_exists(path_buf)) {
-            sys_execve(path_buf, argv, (char *const *)0);
+            sys_execve(path_buf, argv, vars_envp());
         }
     }
     if (is_makbox_applet(argv[0])) {
@@ -1360,7 +1421,7 @@ static void child_exec_external(int argc, char **argv)
             for (i = 0; makbox_argv0[i]; i++) path_buf[dl + i] = makbox_argv0[i];
             path_buf[dl + i] = '\0';
             if (path_exists(path_buf)) {
-                sys_execve(path_buf, new_argv, (char *const *)0);
+                sys_execve(path_buf, new_argv, vars_envp());
             }
         }
     }
@@ -1930,7 +1991,8 @@ static void build_prompt(char *out, unsigned int outsz)
 
 int main(int argc, char **argv, char **envp)
 {
-    (void)envp;
+    vars_import(envp);
+    int user_given = 0;
 
     const char *script_path = (const char *)0;
     const char *cmd_string  = (const char *)0;   /* sh -c "<string>" */
@@ -1944,8 +2006,10 @@ int main(int argc, char **argv, char **envp)
              * mistaken for a script path below.  Backs libc system(3). */
             if (i + 1 < argc) cmd_string = argv[++i];
         }
-        else if (s_starts(argv[i], "--user="))
+        else if (s_starts(argv[i], "--user=")) {
             s_copy(g_username, argv[i] + 7, sizeof(g_username));
+            user_given = 1;
+        }
         else if (argv[i][0] != '-')   script_path = argv[i];
     }
 
@@ -1960,8 +2024,14 @@ int main(int argc, char **argv, char **envp)
     int hn = sys_gethostname(hbuf, sizeof(hbuf));
     if (hn > 0) s_copy(g_hostname, hbuf, sizeof(g_hostname));
 
-    /* Set HOME based on username: root -> /root, others -> /home/<user>. */
-    {
+    if (!var_get("PATH")) var_set("PATH", "/apps:/bin");
+    if (!var_get("TERM")) var_set("TERM", "linux");
+    var_export("PATH");
+    var_export("TERM");
+
+    /* HOME follows the user name (root -> /root, others -> /home/<user>), unless
+     * this is a plain sub-shell that inherited one. */
+    if (g_login || user_given || !var_get("HOME")) {
         static char home_val[VFS_PATH_MAX];
         if (s_eq(g_username, "root")) {
             s_copy(home_val, "/root", sizeof(home_val));
@@ -1971,6 +2041,9 @@ int main(int argc, char **argv, char **envp)
             s_copy(home_val + 6, g_username, sizeof(home_val) - 6);
         }
         var_set("HOME", home_val);
+        var_set("USER", g_username);
+        var_export("HOME");
+        var_export("USER");
 
         /* A login shell starts in the user's home directory (the cwd we
          * inherit from the kernel login loop is '/').  Stat first so we

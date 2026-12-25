@@ -54,8 +54,66 @@ static void test_fds(void)
     sys_close(p[0]);
 }
 
-int main(void)
+static int str_eq(const char *a, const char *b)
 {
+    while (*a && *a == *b) { a++; b++; }
+    return *a == *b;
+}
+
+static void test_exec(char **argv)
+{
+    int st = 0;
+    static char big[1500];
+    for (unsigned int i = 0; i < sizeof(big) - 1; i++) big[i] = 'x';
+
+    int pid = sys_fork();
+    if (pid == 0) {
+        char *av[] = { argv[0], "child", big, 0 };
+        char *ev[] = { "LT_ONE=1", "LT_TWO=two", 0 };
+        sys_execve(argv[0], av, ev);
+        sys_exit(99);
+    }
+    syscall3(SYS_WAIT4, pid, (long)&st, 0);
+    check(st == (42 << 8), "envp, long argv, auxv and Linux exit status");
+
+    pid = sys_fork();
+    if (pid == 0) for (;;) sys_yield();
+    sys_kill(pid, SIGKILL);
+    syscall3(SYS_WAIT4, pid, (long)&st, 0);
+    check(st == SIGKILL, "wait status of a killed child");
+}
+
+/* Runs in the child of test_exec. */
+static int exec_child(int argc, char **argv, char **envp)
+{
+    unsigned int len = 0, have = 0;
+    if (argc != 3 || ((unsigned long)(argv - 1) & 15) != 0) return 1;
+    while (argv[2][len]) len++;
+    if (len != 1499) return 2;
+    if (!envp[0] || !str_eq(envp[0], "LT_ONE=1") ||
+        !envp[1] || !str_eq(envp[1], "LT_TWO=two") || envp[2]) return 3;
+    /* AT_PAGESZ(6), AT_SECURE(23) and AT_RANDOM(25) must be there. */
+    for (unsigned long *a = (unsigned long *)(envp + 3); a[0]; a += 2) {
+        if (a[0] == 6 && a[1] == 4096) have |= 1;
+        if (a[0] == 23 && a[1] == 0)   have |= 2;
+        if (a[0] == 25 && a[1])        have |= 4;
+    }
+    return have == 7 ? 42 : 4;
+}
+
+/* Far deeper than the pages mapped at exec. */
+static int deep_stack(int n)
+{
+    volatile char pad[4096];
+    pad[0] = (char)n;
+    return n ? deep_stack(n - 1) + pad[0] - (char)n : 1;
+}
+
+int main(int argc, char **argv, char **envp)
+{
+    if (argc > 1) return exec_child(argc, argv, envp);
     test_fds();
+    test_exec(argv);
+    check(deep_stack(200) == 1, "stack grows to 800 KiB");
     return g_fail;
 }
