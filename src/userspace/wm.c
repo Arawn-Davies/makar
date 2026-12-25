@@ -113,6 +113,37 @@ static int  client_y(swin *w){ return w->y + TH; }
 static int  client_w(swin *w){ return w->w - 2; }
 static int  client_h(swin *w){ return w->h - TH - 1; }
 
+/* Where the client's picture is on screen.  A resizable client draws at the size
+ * of the window; any other is scaled to fit and centred. */
+static void picture_rect(swin *w, int *x, int *y, int *pw, int *ph)
+{
+    int cw=client_w(w), ch=client_h(w), sw=w->surf.w, sh=w->surf.h;
+    *x=client_x(w); *y=client_y(w); *pw=sw; *ph=sh;
+    if (w->resizable || sw<1 || sh<1) return;
+    *pw=cw; *ph=cw*sh/sw;
+    if (*ph>ch){ *ph=ch; *pw=ch*sw/sh; }
+    if (*pw<1) *pw=1;
+    if (*ph<1) *ph=1;
+    *x+=(cw-*pw)/2; *y+=(ch-*ph)/2;
+}
+
+/* A length on screen as one in the picture, rounded down so that a point beside
+ * the picture stays outside it. */
+static int unscale(int v, int size, int shown)
+{
+    if (size==shown || shown<1) return v;
+    return (v*size - (v<0 ? shown-1 : 0)) / shown;
+}
+
+/* The point of the client's picture that is at (px,py) on screen. */
+static void to_client(swin *w, int px, int py, int *x, int *y)
+{
+    int ox, oy, pw, ph;
+    picture_rect(w, &ox, &oy, &pw, &ph);
+    *x=unscale(px-ox, w->surf.w, pw);
+    *y=unscale(py-oy, w->surf.h, ph);
+}
+
 /* z-order ------------------------------------------------------------------ */
 static void z_remove(int i){ int j=0; while(j<znum && zorder[j]!=i) j++; if(j>=znum) return; for(;j<znum-1;j++) zorder[j]=zorder[j+1]; znum--; }
 static void z_raise(int i){ z_remove(i); zorder[znum++]=i; }
@@ -609,7 +640,7 @@ static void maybe_send_resize(int i)
     if (i < 0 || !W[i].in_use || !W[i].resizable) return;
     int cw = client_w(&W[i]), ch = client_h(&W[i]);
     if (cw < 1) cw = 1; if (ch < 1) ch = 1;
-    if (cw != W[i].sw || ch != W[i].sh)
+    if (cw != W[i].surf.w || ch != W[i].surf.h)
         win_push(&W[i], MXEV_RESIZE, cw, ch, 0);
 }
 
@@ -687,7 +718,7 @@ static void serve_requests(void)
                 if (sid>=0) sys_surface_destroy(sid);
                 r.data[0]=(unsigned)-1; r.data[1]=(unsigned)-1;
             } else {
-                W[i].sid=sid; W[i].surf.px=(gfx_u32*)base; W[i].surf.w=w; W[i].surf.h=h; W[i].sw=w; W[i].sh=h;
+                W[i].sid=sid; W[i].surf.px=(gfx_u32*)base; W[i].surf.w=w; W[i].surf.h=h;
                 W[i].resizable = (flags & MX_F_RESIZABLE) ? 1 : 0;
                 W[i].rawkeys   = (flags & MX_F_RAWKEYS)   ? 1 : 0;
                 r.data[0]=(unsigned)i; r.data[1]=(unsigned)sid;
@@ -709,7 +740,7 @@ static void serve_requests(void)
                     int old = W[i].sid;
                     sys_surface_unmap(old);    /* drop the server's mapping of the old one */
                     sys_surface_destroy(old);  /* drop creator ref (client still maps it until it unmaps) */
-                    W[i].sid=ns; W[i].surf.px=(gfx_u32*)nb; W[i].surf.w=w; W[i].surf.h=h; W[i].sw=w; W[i].sh=h;
+                    W[i].sid=ns; W[i].surf.px=(gfx_u32*)nb; W[i].surf.w=w; W[i].surf.h=h;
                     r.data[0]=(unsigned)ns; g_dirty=1; damage_full();
                 }
             } else r.data[0]=(unsigned)-1;
@@ -842,8 +873,8 @@ static void draw_window_frame(int i)
              * to the overlap for the brief frame between a window resize and the
              * client's MX_RESIZE re-alloc landing (content stays native size,
              * the window just reveals more/less -- normal resize behaviour). */
-            int bw = cw < W[i].sw ? cw : W[i].sw;
-            int bh = ch < W[i].sh ? ch : W[i].sh;
+            int bw = cw < W[i].surf.w ? cw : W[i].surf.w;
+            int bh = ch < W[i].surf.h ? ch : W[i].surf.h;
             gfx_blit(&scr, cx, cy, &W[i].surf, 0,0, bw, bh);
         } else {
             /* fixed-size client (e.g. doom): scale the surface to fill the window
@@ -851,16 +882,13 @@ static void draw_window_frame(int i)
              * bars -- so the game tracks the window size (drag-resize, maximize)
              * instead of sitting tiny in the corner.  1:1 only when it already
              * matches exactly (no scaling cost). */
-            if (cw==W[i].sw && ch==W[i].sh){
-                gfx_blit(&scr, cx, cy, &W[i].surf, 0,0, W[i].sw, W[i].sh);
+            int ox, oy, dw, dh;
+            picture_rect(w, &ox, &oy, &dw, &dh);
+            if (dw==W[i].surf.w && dh==W[i].surf.h && dw==cw && dh==ch){
+                gfx_blit(&scr, cx, cy, &W[i].surf, 0,0, cw, ch);
             } else {
-                long sw=W[i].sw, sh=W[i].sh;
-                long dw=cw, dh=cw*sh/sw;
-                if (dh>ch){ dh=ch; dw=ch*sw/sh; }
-                if (dw<1) dw=1; if (dh<1) dh=1;
-                int ox=cx+(cw-(int)dw)/2, oy=cy+(ch-(int)dh)/2;
                 gfx_fill(&scr, cx, cy, cw, ch, RGB(0,0,0));    /* letterbox */
-                gfx_blit_scaled(&scr, ox, oy, (int)dw, (int)dh, &W[i].surf);
+                gfx_blit_scaled(&scr, ox, oy, dw, dh, &W[i].surf);
             }
         }
     } else {
@@ -1486,6 +1514,23 @@ static int uitest(void)
         if (W[i].sid<0 || !sys_surface_map(W[i].sid)) ok=0;
         win_free(i);
     }
+    /* The pointer in a scaled window: a 100x50 picture shown at twice its size,
+     * with bars left and right.  Then maximise and restore. */
+    int wi=win_alloc();
+    if (wi<0) ok=0;
+    else {
+        swin *w=&W[wi]; int x, y;
+        w->x=10; w->y=20; w->w=300+2; w->h=100+TH+1; w->surf.w=100; w->surf.h=50;
+        to_client(w, client_x(w)+50+81, client_y(w)+40, &x, &y); if (x!=40 || y!=20) ok=0;
+        to_client(w, client_x(w)+49, client_y(w), &x, &y);       if (x!=-1 || y!=0)  ok=0;
+        w->resizable=1;
+        to_client(w, client_x(w)+7, client_y(w)+9, &x, &y);      if (x!=7 || y!=9)   ok=0;
+        w->resizable=0;
+        win_toggle_max(wi); w->surf.w=640; w->surf.h=480;
+        win_toggle_max(wi);
+        if (w->x!=10 || w->y!=20 || w->w!=302 || w->h!=100+TH+1) ok=0;
+        w->in_use=0;
+    }
     emit(ok? "GUI-UITEST: PASS\n" : "GUI-UITEST: FAIL\n");
     return ok?0:1;
 }
@@ -1952,11 +1997,10 @@ int main(int argc, char **argv, char **envp)
              * (the one under the pointer) repaints. */
             int btn = (mdown?1:0) | (prev_right?2:0);   /* bit0 L, bit1 R */
             if (mpressed || mreleased || rpressed || rreleased || cmoved){
-                if (in_client(w,cx,cy)){
-                    int rx=cx-client_x(w), ry=cy-client_y(w);
+                if (in_client(w,cx,cy) || mreleased || mpressed || rreleased || rpressed){
+                    int rx, ry;
+                    to_client(w, cx, cy, &rx, &ry);
                     win_push(w, MXEV_MOUSE, rx, ry, btn);
-                } else if (mreleased || mpressed || rreleased || rpressed){
-                    win_push(w, MXEV_MOUSE, cx-client_x(w), cy-client_y(w), btn);
                 }
             }
         }

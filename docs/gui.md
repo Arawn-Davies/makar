@@ -296,7 +296,9 @@ Client → server requests (sent with `sys_ipc_sendrec`):
   compositor to **fill the window preserving aspect ratio**, centred, with black
   letterbox/pillarbox bars — so drag-resize and maximize enlarge it instead of
   pinning it 1:1 in the corner. A game (`MX_F_RAWKEYS`) also opens enlarged (the
-  largest integer multiple of its native frame that fits the desktop).
+  largest integer multiple of its native frame that fits the desktop). Mouse
+  events always give positions in the client's own frame, whatever its size on
+  screen; a point on the bars is outside the frame.
 - `MX_PRESENT(win)` → reply = one input event: "I drew a frame, composite it."
 - `MX_POLL(win)` → reply = one input event (drain input without presenting).
 - `MX_BYE(win)` → ack + close that window slot.  Normally a client sends it as it
