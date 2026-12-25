@@ -188,5 +188,6 @@ Chosen over newlib / an own-libc / an own dynamic linker.  Plan:
 
 ### Kernel / toolchain
 - [ ] **T35** — Memory management continuation (PMM accounting + reclaim/GC tuning)
+- [x] **T62** — Vendor **microhash-ng** (`vendor/microhash-ng`) in place of the two hand-written microhash ports. The original ignored bytes 16-31 of each block, so with the salt in front any password of 11 characters or fewer was accepted for any other. Shadow entries are now `$mhng$`; old `$mh$` entries are rejected and need a `passwd` reset (`docs/kernel/auth.md`). New `auth` ktest suite.
 - [ ] **T37** — Linux-ification: cut the ~101-syscall surface toward UNIX idioms (device files, ioctl, getdents)
 - [ ] **T36** — Self-hosted i686-makar toolchain → GHCR (parked)

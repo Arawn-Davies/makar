@@ -15,6 +15,7 @@ kept as separate, independently-licensed *programs* (e.g. `doom.elf`) and are
 | **DOOM** (id Software) | GPLv2 | https://github.com/id-Software/DOOM | (as above) | The DOOM engine wrapped by doomgeneric |
 | **TinyCC** | LGPLv2.1 | https://repo.or.cz/tinycc.git | `vendor/tinycc/COPYING` | In-OS C compiler `tcc.elf` |
 | **lwIP** | BSD-3-Clause | https://github.com/lwip-tcpip/lwip | `vendor/lwip/COPYING` | TCP/IP stack |
+| **microhash-ng** (Arawn Davies) | MIT | https://github.com/Arawn-Davies/microhash | `vendor/microhash-ng/LICENSE.txt` | `/etc/shadow` hashing and `microhash.elf` |
 | **Limine** (v12.3.0) | BSD-2-Clause | https://github.com/limine-bootloader/limine | `vendor/limine/LICENSE` | BIOS boot binaries the installer deploys |
 | **font8x8** (D. Hepper) | Public domain | https://github.com/dhepper/font8x8 | header note | GUI/console 8×8 bitmap font (`src/userspace/font8x8.h`) |
 | **FreeDOOM** | BSD-3-Clause | https://freedoom.github.io/ | [`LICENSES/freedoom.md`](LICENSES/freedoom.md) | Freely redistributable IWAD game data (`freedoom1/2.wad`), fetched by `getfreedoom.sh` into the gitignored `wads/`; the default DOOM data so no copyrighted `DOOM.WAD` is shipped |

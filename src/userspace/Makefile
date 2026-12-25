@@ -96,6 +96,9 @@ calc.elf: crt0.o calc.o
 sh.elf: crt0.o sh.o
 	$(LD) $(LDFLAGS) -o $@ $^
 
+microhash.o: microhash.c
+	$(CC) $(CFLAGS) -I../../vendor/microhash-ng -c -o $@ $<
+
 microhash.elf: crt0.o microhash.o
 	$(LD) $(LDFLAGS) -o $@ $^
 

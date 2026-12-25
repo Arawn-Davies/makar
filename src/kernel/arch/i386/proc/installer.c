@@ -910,37 +910,6 @@ static int build_drive_list(void)
 /* bar and yield between files instead of freezing behind one blocking call. */
 /* ------------------------------------------------------------------------- */
 
-/* Build a shadow line "user:$mh$<salt16>$<hash16>:::::::\n" into out (>=128).
- * Returns its length.  Salt seeded from the timer + RTC like the TUI path. */
-static uint32_t make_shadow_line(const char *user, const char *pw, char *out)
-{
-    char salt[17], hash[17];
-    uint32_t ticks = timer_get_ticks();
-    uint32_t rtcsec = 0; rtc_unix_time(&rtcsec);
-    uint8_t seed[8];
-    seed[0]=(uint8_t)ticks;        seed[1]=(uint8_t)(ticks>>8);
-    seed[2]=(uint8_t)(ticks>>16);  seed[3]=(uint8_t)(ticks>>24);
-    seed[4]=(uint8_t)rtcsec;       seed[5]=(uint8_t)(rtcsec>>8);
-    seed[6]=(uint8_t)(rtcsec>>16); seed[7]=(uint8_t)(rtcsec>>24);
-    microhash_hex16(seed, 8, salt);
-    {
-        size_t plen = strlen(pw); if (plen > 256) plen = 256;
-        uint8_t combined[16 + 256];
-        for (int i = 0; i < 16; i++) combined[i] = (uint8_t)salt[i];
-        for (size_t i = 0; i < plen; i++) combined[16+i] = (uint8_t)pw[i];
-        microhash_hex16(combined, 16 + plen, hash);
-    }
-    uint32_t pos = 0;
-    for (const char *u = user; *u && pos < 64; u++) out[pos++] = *u;
-    out[pos++]=':'; out[pos++]='$'; out[pos++]='m'; out[pos++]='h'; out[pos++]='$';
-    for (int i=0;i<16;i++) out[pos++]=salt[i];
-    out[pos++]='$';
-    for (int i=0;i<16;i++) out[pos++]=hash[i];
-    const char *tail = ":::::::\n"; for (int i=0;tail[i];i++) out[pos++]=tail[i];
-    out[pos]='\0';
-    return pos;
-}
-
 /* Default per-account rc files (mirrors the TUI installer's). */
 static const char s_makrc[]  = "# ~/.makshrc -- sourced by sh.elf on login\nPATH=/apps:/bin\n";
 static const char s_vixrc[]  = "\" ~/.vixrc -- read by vix on startup\nset linenumbers\n";
@@ -977,11 +946,11 @@ static void install_write_meta(const install_params_t *p)
     {
         char shadow[512]; uint32_t sp = 0;
         if (p->root_pw[0]) {
-            char ln[160]; uint32_t l = make_shadow_line("root", p->root_pw, ln);
+            char ln[SHADOW_ENTRY_MAX]; uint32_t l = shadow_format_entry("root", p->root_pw, ln);
             for (uint32_t i=0;i<l && sp<sizeof(shadow);i++) shadow[sp++]=ln[i];
         }
         if (p->user_name[0] && p->user_pw[0]) {
-            char ln[160]; uint32_t l = make_shadow_line(p->user_name, p->user_pw, ln);
+            char ln[SHADOW_ENTRY_MAX]; uint32_t l = shadow_format_entry(p->user_name, p->user_pw, ln);
             for (uint32_t i=0;i<l && sp<sizeof(shadow);i++) shadow[sp++]=ln[i];
         }
         if (sp) rfs_write("/etc/shadow", shadow, sp);

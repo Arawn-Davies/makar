@@ -48,6 +48,8 @@
 #include <kernel/wget.h>
 #include <kernel/heap.h>
 #include <kernel/unzip.h>
+#include <kernel/auth.h>
+#include <microhash_ng.h>
 #include <string.h>
 
 /* ---------------------------------------------------------------------------
@@ -3657,6 +3659,50 @@ static void test_unzip(void)
     ktest_summary();
 }
 
+/* microhash-ng + /etc/shadow.  Regression for the original microhash, which
+ * ignored bytes 16-31 of each block: behind the 16-char salt, any password of
+ * 11 chars or fewer verified against any other. */
+static void test_auth(void)
+{
+    ktest_begin("auth", "microhash-ng vectors + /etc/shadow entries reject wrong passwords");
+
+    /* Upstream golden vectors. */
+    KTEST_ASSERT(microhash_ng((const uint8_t *)"", 0) == 0x6CA97D4E1A59E8ECull);
+    KTEST_ASSERT(microhash_ng((const uint8_t *)"abc", 3) == 0x1351FEBF7FEDB189ull);
+    KTEST_ASSERT(microhash_ng((const uint8_t *)
+        "The quick brown fox jumps over the lazy dog", 43) == 0x5BD8C52E8C1E2175ull);
+
+    /* Every byte of a salt+password-sized input must reach the digest. */
+    uint8_t buf[27];
+    memset(buf, 'x', sizeof(buf));
+    uint64_t ref = microhash_ng(buf, sizeof(buf));
+    int missed = 0;
+    for (size_t i = 0; i < sizeof(buf); i++) {
+        buf[i] ^= 1;
+        if (microhash_ng(buf, sizeof(buf)) == ref) missed++;
+        buf[i] ^= 1;
+    }
+    KTEST_ASSERT(missed == 0);
+    KTEST_ASSERT(microhash_ng(buf, 26) != ref);
+
+    char entry[SHADOW_ENTRY_MAX];
+    size_t n = shadow_format_entry("bob", "pw", entry);
+    KTEST_ASSERT(n == 3 + 1 + 6 + 16 + 1 + 16 + 8);
+    KTEST_ASSERT(strncmp(entry, "bob:$mhng$", 10) == 0);
+    KTEST_ASSERT(shadow_format_entry("", "pw", entry) == 0);
+
+    /* The live CD ships user/user and root/root (iso.sh). */
+    if (!vfs_rootfs_is_disk() && shadow_user_exists("user")) {
+        KTEST_ASSERT(shadow_verify("user", "user") == 0);
+        KTEST_ASSERT(shadow_verify("user", "wrongpw") != 0);
+        KTEST_ASSERT(shadow_verify("user", "") != 0);
+        KTEST_ASSERT(shadow_verify("root", "root") == 0);
+        KTEST_ASSERT(shadow_verify("root", "user") != 0);
+    }
+
+    ktest_summary();
+}
+
 int ktest_run_all(void)
 {
     int total_pass = 0;
@@ -3676,6 +3722,10 @@ int ktest_run_all(void)
 
     test_vt_status_scroll();
     test_vt_ansi();
+    total_pass += ktest_pass_count;
+    total_fail += ktest_fail_count;
+
+    test_auth();
     total_pass += ktest_pass_count;
     total_fail += ktest_fail_count;
 

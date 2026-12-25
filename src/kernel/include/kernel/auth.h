@@ -4,16 +4,21 @@
 #include <stdint.h>
 #include <stddef.h>
 
-/* microhash.c: 64-bit hash of arbitrary bytes (non-cryptographic, Arawn Davies). */
-uint64_t microhash_u64(const uint8_t *data, size_t len);
-
-/* Fills out[17] with 16 lowercase hex chars + NUL — the hash of data[0..len). */
-void microhash_hex16(const uint8_t *data, size_t len, char out[17]);
+/* microhash_ng.c: fills out[17] with 16 lowercase hex chars + NUL -- the
+ * microhash-ng digest of data[0..len).  Non-cryptographic. */
+void microhash_ng_hex16(const uint8_t *data, size_t len, char out[17]);
 
 /* shadow.c: verify or update a user's password in /etc/shadow.
  * Returns 0 on success, -1 on failure. */
 int shadow_verify      (const char *username, const char *password);
 int shadow_set_password(const char *username, const char *password);
+
+/* Format a freshly salted "user:$mhng$<salt>$<hash>:::::::\n" line into out.
+ * Returns its length, or 0 if the username is empty or over 64 chars.  Shared
+ * with the installer so there is one definition of the entry format. */
+#define SHADOW_ENTRY_MAX 128
+size_t shadow_format_entry(const char *username, const char *password,
+                           char out[SHADOW_ENTRY_MAX]);
 
 /* Full-screen TUI to change `user`'s password (login-style New/Confirm form).
  * Caller must gate this to installed systems (writable rootfs).  0 ok / -1. */

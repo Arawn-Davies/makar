@@ -18,6 +18,7 @@ dialogs surface the same attributions.
 | [FreeDoom.txt](FreeDoom.txt) | Doom game *assets* (WADs) | `mxdoom` data | **BSD — not GNU** (Freedoom project) |
 | [TinyCC.txt](TinyCC.txt) | in-OS C compiler | `tcc.elf` | LGPL-2.1 (Fabrice Bellard) |
 | [Limine.txt](Limine.txt) | installed-disk bootloader | HDD boot | BSD-2 (mintsuki) |
+| [LICENSE.txt](../vendor/microhash-ng/LICENSE.txt) | microhash-ng | kernel auth, `microhash.elf` | MIT (Arawn Davies) |
 | [musl.txt](musl.txt) | host cross-toolchain | build only (not shipped) | MIT (Rich Felker) |
 
 Note: the **Doom engine** (doomgeneric, from id Software's GPL source release) is
