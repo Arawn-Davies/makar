@@ -65,7 +65,7 @@ static void printhelp(const char * progname) {
 					"-D <dir>	Directory containing authorized_keys file\n"
 #endif
 #if DROPBEAR_DELAY_HOSTKEY
-					"-R		Create hostkeys as required\n" 
+					"-R		Create hostkeys as required (always on)\n" 
 #endif
 					"-F		Don't fork into background\n"
 					"-e		Pass on server process environment to child process\n"
@@ -83,7 +83,7 @@ static void printhelp(const char * progname) {
 #endif
 #if DROPBEAR_SVR_PASSWORD_AUTH || DROPBEAR_SVR_PAM_AUTH
 					"-s		Disable password logins\n"
-					"-g		Disable password logins for root\n"
+					"-g		Disable password logins for root (always on)\n"
 					"-B		Allow blank password logins\n"
 					"-t		Enable two-factor authentication (both password and public key required)\n"
 #endif
@@ -166,14 +166,14 @@ void svr_getopts(int argc, char ** argv) {
 	svr_opts.restrict_group_gid = 0;
 #endif
 	svr_opts.noauthpass = 0;
-	svr_opts.norootpass = 0;
+	svr_opts.norootpass = 1; /* Makar: always */
 	svr_opts.allowblankpass = 0;
 	svr_opts.multiauthmethod = 0;
 	svr_opts.maxauthtries = MAX_AUTH_TRIES;
 	svr_opts.inetdmode = 0;
 	svr_opts.portcount = 0;
 	svr_opts.hostkey = NULL;
-	svr_opts.delay_hostkey = 0;
+	svr_opts.delay_hostkey = 1; /* Makar: always */
 	svr_opts.pidfile = expand_homedir_path(DROPBEAR_PIDFILE);
 	svr_opts.authorized_keys_dir = "~/.ssh";
 #if DROPBEAR_SVR_LOCALANYFWD

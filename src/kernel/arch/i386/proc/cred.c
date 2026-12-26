@@ -154,6 +154,8 @@ void cred_set_euid(uint32_t euid)
     char name[SHADOW_NAME_MAX + 1] = "";
     if (euid >= CRED_FIRST_UID)
         shadow_user_at((int)(euid - CRED_FIRST_UID), name);
+    else if (euid == 0)
+        strcpy(name, "root");
     /* The name stays with the task, so that a change to the password file can't
      * hand a running session somebody else's files. */
     strcpy(t->user, name);

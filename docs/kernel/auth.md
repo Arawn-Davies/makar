@@ -19,8 +19,9 @@ group of their own. `/etc/passwd` and `/etc/group` always show `/proc/passwd` an
 it is; reordering or removing lines by hand changes uids.
 
 Logging in on the machine itself, in a text console or the GUI, still gives a root
-session, whatever the user. Only programs that call `setuid`, such as an SSH
-server, run with less.
+session, whatever the user. Only programs that call `setuid` run with less. The SSH
+server does (`docs/networking.md`): it checks the password with
+`toolchain/dropbear/crypt.c`, which must agree with `shadow_verify()`.
 
 ## What a user other than root may do
 

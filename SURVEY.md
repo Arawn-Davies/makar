@@ -145,8 +145,8 @@ All apps in `/Users/arawn/Makar/src/userspace/` compile to `.elf` files and are 
 - Plain HTTP only (no TLS). Also available as an in-kernel shell builtin (`shell_cmd_net.c`)
 - Pairs with the `unzip` shell command (`fs/unzip.c` + `fs/inflate.c`) to fetch + extract archives
 
-### **ssh.elf**, **scp.elf** (vendor/dropbear)
-- Dropbear's SSH client and `scp`, hosted programs built with `i686-makar-gcc`; only on ISOs built with that toolchain. See `docs/networking.md`
+### **ssh.elf**, **scp.elf**, **sshd.elf**, **sshkey.elf** (vendor/dropbear)
+- Dropbear's SSH client, `scp`, server and key generator, hosted programs built with `i686-makar-gcc`; only on ISOs built with that toolchain. See `docs/networking.md`
 
 ### **linx.elf** (linx.c) — text-mode web browser
 - Full-screen links/w3m-style terminal browser (cell API): fetches HTTP/HTTPS via `web_fetch` (userspace `web.c`/`tls.c`), reflows HTML into a scrollable page with a top menu bar, a navigable highlighted **focus ring** (links **and** `<input>` form fields, walked by Tab/↑/↓/`n`/`p`), and a status line

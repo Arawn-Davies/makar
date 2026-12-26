@@ -9,6 +9,7 @@
  */
 #include <kernel/syscall.h>
 #include <kernel/syscall_linux.h>
+#include <kernel/cred.h>
 #include <kernel/devfs.h>
 #include <kernel/fd.h>
 #include <kernel/heap.h>

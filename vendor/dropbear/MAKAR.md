@@ -13,3 +13,5 @@ Built by `toolchain/build-ssh.sh` with the settings in
   closed, when whatever read its output was slower than the server. It happens on
   Linux too:
   `dbclient host 'head -c 75000 /dev/zero' | (sleep 2; md5sum)`.
+- `src/svr-runopts.c`: `-g` (no password login for root) and `-R` (create host
+  keys as they are needed) are always on.

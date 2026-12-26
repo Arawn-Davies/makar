@@ -107,7 +107,7 @@ typedef struct task {
 
     /* --- credentials and job control (inherited by fork, kept by exec) --- */
     task_cred_t   cred;
-    char          user[33];     /* whose euid it is; "" for root.  See cred.c */
+    char          user[33];     /* whose euid it is; "" until it is set.  See cred.c */
     int           pgid, sid;
     uint32_t      umask;
 

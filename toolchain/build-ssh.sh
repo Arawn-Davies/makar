@@ -31,19 +31,30 @@ BUILD=toolchain/build/dropbear
 mkdir -p "$BUILD" isodir/apps
 cmp -s toolchain/dropbear/localoptions.h "$BUILD/localoptions.h" ||
     cp toolchain/dropbear/localoptions.h "$BUILD/localoptions.h"
+# The server links with -lcrypt; -L. below makes that Makar's crypt(), not musl's.
+if [ ! "$BUILD/libcrypt.a" -nt toolchain/dropbear/crypt.c ]; then
+    i686-makar-gcc -O2 -Wall -Wextra -Ivendor/microhash-ng -c toolchain/dropbear/crypt.c \
+        -o "$BUILD/crypt.o"
+    i686-makar-ar rcs "$BUILD/libcrypt.a" "$BUILD/crypt.o"
+    rm -f "$BUILD/dropbear"
+fi
 cd "$BUILD"
 
-if [ ! -e Makefile ]; then
-    ../../../vendor/dropbear/configure --host=i686-makar-linux-musl CC=i686-makar-gcc \
+# musl's getusershell() knows no shells when there is no /etc/shells; Dropbear's
+# own then accepts /bin/sh.
+if [ ! Makefile -nt ../../build-ssh.sh ]; then
+    ac_cv_func_getusershell=no ../../../vendor/dropbear/configure --host=i686-makar-linux-musl CC=i686-makar-gcc \
         CFLAGS="-O2 -pipe" --enable-static --disable-harden --disable-zlib \
         --disable-lastlog --disable-utmp --disable-utmpx --disable-wtmp --disable-wtmpx \
         --disable-pututline --disable-pututxline > configure.log 2>&1 ||
         { tail -20 configure.log; exit 1; }
 fi
-make PROGRAMS="dbclient dropbear dropbearkey scp" > make.log 2>&1 ||
+make PROGRAMS="dbclient dropbear dropbearkey scp" LDFLAGS="-static -L." > make.log 2>&1 ||
     { grep -n "error" make.log || tail -20 make.log; exit 1; }
 
 stage() { i686-makar-strip -o "$DIR/isodir/apps/$2" "$1"; }
 stage dbclient    ssh.elf
 stage scp         scp.elf
-echo "==> staged ssh.elf, scp.elf"
+stage dropbear    sshd.elf
+stage dropbearkey sshkey.elf
+echo "==> staged ssh.elf, scp.elf, sshd.elf, sshkey.elf"

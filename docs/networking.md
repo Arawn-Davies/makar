@@ -80,8 +80,8 @@ Programs built with musl look names up themselves, asking the server in
 
 ## SSH
 
-`ssh.elf` and `scp.elf` are Dropbear (`vendor/dropbear`), built with
-`i686-makar-gcc` by `toolchain/build-ssh.sh`. `./run.sh` runs that when it
+`ssh.elf`, `scp.elf`, `sshd.elf` and `sshkey.elf` are Dropbear
+(`vendor/dropbear`), built with `i686-makar-gcc` by `toolchain/build-ssh.sh`. `./run.sh` runs that when it
 packages an ISO; if the toolchain has not been built, the ISO has no SSH.
 
 ```text
@@ -95,7 +95,36 @@ scp user@host:/etc/motd /tmp/     # copy a file
   there they last until reboot.
 - Log in with a password, or with a Dropbear-format key given with `-i`.
 - `scp` uses the original SCP protocol, not SFTP. The other machine needs an
-  `scp` program, which OpenSSH servers have.- No agent forwarding, which needs Unix-domain sockets.
+  `scp` program, which OpenSSH servers have.
+- No agent forwarding, which needs Unix-domain sockets.
+
+### The server
+
+```text
+sshd                              # listen on port 22, in the background
+sshd -F -E                        # stay in the foreground and show the log
+sshd -p 127.0.0.1:2022            # another port, one address only
+sshkey -t ed25519 -f ~/.ssh/id    # make a key; the public half is ~/.ssh/id.pub
+```
+
+Nothing starts it for you. **Change the passwords first**: the live CD's account
+is `user`/`user`, and passwords are kept as a weak hash (`docs/kernel/auth.md`).
+
+- Any user in `/etc/shadow` may log in with their password, and gets the limits of
+  an ordinary user described in `docs/kernel/auth.md`.
+- `root` needs a key: put the public half in `/root/.ssh/authorized_keys`. Other
+  users can do the same in their own `~/.ssh`.
+- The host key is made on the first connection and kept in
+  `/root/.sshd_ed25519_key`. On the live CD that is in memory, so each boot has a
+  new one and clients will warn that it changed.
+- To stop it: `read P < /root/.sshd.pid; kill $P`. Open sessions carry on.
+- Copying files needs the client's old protocol: `scp -O` with OpenSSH.
+- To reach a Makar in QEMU from the host, forward a port to it with
+  `-netdev user,id=n0,hostfwd=tcp:127.0.0.1:2222-:22`, then
+  `ssh -p 2222 user@127.0.0.1`.
+
+`toolchain/dropbear/crypt.c` lets it check Makar's password hashes. Tested over
+loopback by `src/userspace/sshd-test.sh`, part of `shell-smoke.sh`.
 
 ## DNS, ping, and HTTP (wget / unzip)
 

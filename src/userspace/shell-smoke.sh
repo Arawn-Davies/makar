@@ -80,6 +80,22 @@ else
     fi
 fi
 
+# The SSH server, with that client.
+if [ $rc -ne 127 ]
+then
+    echo SHELL-SMOKE: ssh-server
+    exec /apps/sh.elf /src/userspace/sshd-test.sh
+    rc=$?
+    if [ $rc -eq 0 ]
+    then
+        echo SHELL-SMOKE: [PASS] ssh-server
+    else
+        echo sshd-test.sh check $rc failed
+        echo SHELL-SMOKE: [FAIL] ssh-server
+        fail=1
+    fi
+fi
+
 echo SHELL-SMOKE: musl-dynamic
 exec /apps/muslhellodyn.elf musldyntest
 rc=$?
