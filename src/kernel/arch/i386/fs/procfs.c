@@ -83,7 +83,7 @@ typedef struct {
 
 static void pf_putc(pf_writer_t *w, char c)
 {
-    if (w->len + 1 < w->cap) {
+    if (w->len < w->cap) {
         w->buf[w->len++] = c;
     }
 }

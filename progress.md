@@ -205,4 +205,6 @@ Chosen over newlib / an own-libc / an own dynamic linker.  Plan:
   - In a window drawn enlarged, such as the Doom launcher, clicks went to where the controls would be unscaled. A maximised window that adapts its content now gets its old size back. Test: `gui.elf uitest`.
   - A program killed in the middle of a disk or network call kept the lock, and everything else that needed it hung. Fatal signals now wait until the locks are released. Test: ktest `kill_lock_holder`.
 - [x] **T70** — Users with limited rights. A task that gives up root (`setuid`) may change only its home and `/tmp`, can't read `/root`, other homes, `/etc/shadow` or disks, and can't make Makar's administrative calls (`proc/cred.c`, `docs/kernel/auth.md`). `/etc/passwd` and `/etc/group` come from `/etc/shadow`. Ptys have owners. Tests: `linuxtest`, ktest `auth`.
+- [x] **T71** — Faults the SSH server brought out:
+  - Files in `/proc` lost their last byte when read into a buffer of exactly their size, so musl saw `/bin/s` as every user's shell. Test: ktest `procfs_tasks`.
 - [ ] **T36** — Compile against musl inside Makar, and publish the toolchain → GHCR (parked)
