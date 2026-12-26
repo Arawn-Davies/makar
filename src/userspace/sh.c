@@ -529,7 +529,7 @@ static int tab_collect_commands(const char *leaf, tab_match_t *out)
     static const char *builtins[] = {
         "exit", "logout", "cd", "pwd", "env", "export", "unset", "read", "true", "false",
         "sleep", "[", "history", "hostname", "clear", "exec", "sh", ".",
-        "shutdown", "reboot", "eject", "setmode", "fgcol", "bgcol",
+        "kill", "whoami", "wait", "shutdown", "reboot", "eject", "setmode", "fgcol", "bgcol",
         "mount", "umount", "mkfs.ext2", "mkfs.fat32", "sched_quantum",
         "verbose", "install", "chainload", "readsector", "mkpart",
         "lspart", "ktest", (const char *)0
@@ -1095,7 +1095,19 @@ static int run_builtin(int argc, char **argv, int *should_exit, int *exit_status
         if (argc < 2) { put_s("read: missing variable name\n"); g_last_status = 1; return 1; }
         if (!var_name_ok(argv[1])) { put_s("read: invalid name\n"); g_last_status = 1; return 1; }
         char buf[LINE_MAX];
-        int n = readline("", buf);
+        struct termios tio;
+        int n = 0;
+        if (sys_ioctl(0, TCGETS, (long)&tio) == 0) {
+            n = readline("", buf);
+        } else {
+            /* A byte at a time: what follows the line is for the next reader. */
+            char c;
+            int got;
+            while ((got = sys_read(0, &c, 1)) == 1 && c != '\n')
+                if (n < LINE_MAX - 1) buf[n++] = c;
+            buf[n] = '\0';
+            if (got != 1 && n == 0) n = -1;
+        }
         if (n < 0) { var_set(argv[1], ""); g_last_status = 1; return 1; }
         var_set(argv[1], buf);
         g_last_status = 0;
@@ -1114,6 +1126,32 @@ static int run_builtin(int argc, char **argv, int *should_exit, int *exit_status
             int st  = 0;
             int r   = sys_wait4(pid, &st, 0);
             g_last_status = (r < 0) ? 127 : (st & 0xFF);
+        }
+        return 1;
+    }
+    if (s_eq(argv[0], "whoami")) {
+        char name[USER_MAX];
+        if (sys_whoami(name, sizeof(name)) <= 0) { g_last_status = 1; return 1; }
+        put_s(name); put_c('\n');
+        g_last_status = 0;
+        return 1;
+    }
+    if (s_eq(argv[0], "kill")) {
+        int first = 1, sig = SIGTERM;
+        if (argc > 1 && argv[1][0] == '-') { sig = s_atoi(argv[1] + 1); first = 2; }
+        g_last_status = 0;
+        if (first >= argc || sig <= 0) {
+            put_s("Usage: kill [-<signal number>] <pid>...\n");
+            g_last_status = 1;
+            return 1;
+        }
+        for (int i = first; i < argc; i++) {
+            /* Not a number is 0 here, which would be this whole process group. */
+            int pid = s_atoi(argv[i]);
+            if (pid <= 0 || sys_kill(pid, sig) != 0) {
+                put_s("kill: "); put_s(argv[i]); put_s(": no such process, or not yours\n");
+                g_last_status = 1;
+            }
         }
         return 1;
     }
@@ -1214,10 +1252,6 @@ static int path_exists(const char *path)
 {
     struct stat st; return sys_stat(path, &st) == 0;
 }
-/* Per-command redirect bookkeeping is defined further down (after the
- * redirect_t typedef in the pipeline support block).  We forward-declare
- * just the helper that spawn()'s child uses. */
-static void apply_pending_redirects_in_child(void);
 static void jobs_add(int pid);
 
 /* Set in a child that has nothing left to do but this command. */
@@ -1228,7 +1262,6 @@ static int spawn(const char *path, char **argv)
     int pid = g_exec_in_place ? 0 : sys_fork();
     if (pid < 0) { put_s("sh: fork failed\n"); return 1; }
     if (pid == 0) {
-        apply_pending_redirects_in_child();
         sys_execve(path, argv, vars_envp());
         sys_exit(127);
     }
@@ -1244,7 +1277,6 @@ static int spawn_background(const char *path, char **argv)
     int pid = sys_fork();
     if (pid < 0) { put_s("sh: fork failed\n"); return 1; }
     if (pid == 0) {
-        apply_pending_redirects_in_child();
         sys_setpgid(0, 0);       /* Ctrl-C is for the foreground */
         sys_execve(path, argv, vars_envp());
         sys_exit(127);
@@ -1475,10 +1507,9 @@ static int parse_command(const char *raw, char *buf, unsigned int bufsz,
     return argc;
 }
 
-/* Open each redirect's file and dup2 it onto its target fd.  Called from
- * the forked child only -- the parent never wants its own stdin/stdout
- * clobbered.  On open() failure, prints to stderr and sys_exit(1). */
-static void apply_redirects(int n_red, const redirect_t *red)
+/* Open each redirect's file and dup2 it onto its target fd.  -1 with a message
+ * if one can't be opened. */
+static int apply_redirects(int n_red, const redirect_t *red)
 {
     for (int i = 0; i < n_red; i++) {
         if (red[i].path[0] == M_DUP) {
@@ -1490,30 +1521,31 @@ static void apply_redirects(int n_red, const redirect_t *red)
             put_s("sh: cannot open '");
             put_s(red[i].path);
             put_s("' for redirect\n");
-            sys_exit(1);
+            return -1;
         }
         if (fd != red[i].target_fd) {
             sys_dup2(fd, red[i].target_fd);
             sys_close(fd);
         }
     }
+    return 0;
 }
 
-/* Pending redirect state -- set by run_line for a single command, applied
- * by spawn()'s forked child.  Pipelines stash their own per-stage redirects
- * on the stack, so they don't touch this. */
-static redirect_t g_pending_red[MAX_REDIRECTS];
-static int        g_pending_red_n = 0;
-
-static void set_pending_redirects(int n, const redirect_t *r)
+/* The shell's own stdin, stdout and stderr, kept while a command that has
+ * redirections runs.  -1 is one that was closed. */
+static void save_stdio(int saved[3])
 {
-    g_pending_red_n = n;
-    for (int i = 0; i < n; i++) g_pending_red[i] = r[i];
+    for (int fd = 0; fd < 3; fd++)
+        saved[fd] = sys_fcntl(fd, F_DUPFD_CLOEXEC, 10);
 }
 
-static void apply_pending_redirects_in_child(void)
+static void restore_stdio(const int saved[3])
 {
-    apply_redirects(g_pending_red_n, g_pending_red);
+    for (int fd = 0; fd < 3; fd++) {
+        if (saved[fd] < 0) { sys_close(fd); continue; }
+        sys_dup2(saved[fd], fd);
+        sys_close(saved[fd]);
+    }
 }
 
 /* ---------- pipeline support ---------- */
@@ -1594,7 +1626,7 @@ static int run_pipeline(int n_stages, char *stages[])
             int n_red = 0;
             int ac = parse_command(stages[s], text, sizeof(text), args, red, &n_red);
             if (ac == 0) sys_exit(0);
-            apply_redirects(n_red, red);
+            if (apply_redirects(n_red, red) != 0) sys_exit(1);
             g_exec_in_place = 1;
             int leave = 0, status = 0;
             if (run_builtin(ac, args, &leave, &status))
@@ -1667,14 +1699,17 @@ static int run_one_segment(char *segment, int *should_exit, int *exit_status)
     redirect_t red[MAX_REDIRECTS];
     int n_red = 0;
     int ac = parse_command(segment, text, sizeof(text), args, red, &n_red);
-    if (ac == 0) return 0;
-    set_pending_redirects(n_red, red);
+    if (ac == 0 && n_red == 0) return 0;
 
-    if (run_builtin(ac, args, should_exit, exit_status)) goto out;
-    if (run_admin(ac, args)) goto out;
-    g_last_status = run_external(ac, args);
-out:
-    set_pending_redirects(0, (const redirect_t *)0);
+    int saved[3];
+    if (n_red) save_stdio(saved);
+    if (apply_redirects(n_red, red) != 0)
+        g_last_status = 1;
+    else if (ac == 0)
+        g_last_status = 0;
+    else if (!run_builtin(ac, args, should_exit, exit_status) && !run_admin(ac, args))
+        g_last_status = run_external(ac, args);
+    if (n_red) restore_stdio(saved);
     return 0;
 }
 

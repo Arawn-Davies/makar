@@ -208,4 +208,5 @@ Chosen over newlib / an own-libc / an own dynamic linker.  Plan:
 - [x] **T71** — Faults the SSH server brought out:
   - Files in `/proc` lost their last byte when read into a buffer of exactly their size, so musl saw `/bin/s` as every user's shell. Test: ktest `procfs_tasks`.
   - `/tmp` and the live CD's home directories had no directories: `mkdir` did nothing and `ls` of a missing one listed something else. They have now, and `rename` works. Test: ktest `tmpfs`.
+  - `sh.elf` ignored redirections on builtins (`pwd > file`), and `read` always read the keyboard. It has `kill` and `whoami` now. Test: `src/userspace/sh-test.sh`.
 - [ ] **T36** — Compile against musl inside Makar, and publish the toolchain → GHCR (parked)

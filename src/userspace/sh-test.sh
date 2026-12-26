@@ -31,6 +31,17 @@ for w in 'x y' z; do if [ "$w" = 'x y' ]; then N=1$N; fi; if [ "$w" = z ]; then 
 [ $N -eq 210 ] || exit 13
 /apps/sh.elf -c 'echo a # b; exit 9' && /apps/sh.elf -c 'exit 0' || exit 14
 
+# read from a file and a pipe; at the end of the file it fails
+echo 'first line' > /tmp/sht7
+read L < /tmp/sht7 || exit 17
+[ "$L" = 'first line' ] || exit 18
+> /tmp/sht7
+read L < /tmp/sht7 && exit 19
+[ -z "$L" ] || exit 20
+cd /tmp && pwd > /tmp/sht7 && read L < /tmp/sht7
+[ "$L" = /tmp ] || exit 21
+read L < /tmp/sht-not-here && exit 22
+
 # hash more than fits in one read (128 KiB)
 echo 1234567890123456789012345678901234567890123456789012345678901234 > /tmp/sht8
 for i in 1 2 3 4 5 6 7 8 9 10 11; do cat /tmp/sht8 /tmp/sht8 > /tmp/sht9; cat /tmp/sht9 > /tmp/sht8; done

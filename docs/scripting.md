@@ -120,7 +120,9 @@ The `sh` builtin writes the script's final `$?` to serial as `sh: exit=N` so tes
 | Command | Notes |
 |---|---|
 | `sh PATH` | Run a script file (path on the VFS). |
-| `read VAR` | One line of input → `VAR`. |
+| `read VAR` | One line of input → `VAR`. In `sh.elf` also from a file or pipe; it fails at the end. |
+| `kill [-N] PID...` | Send signal `N` (15, terminate). `sh.elf` only. |
+| `whoami` | The user this shell runs as. `sh.elf` only. |
 | `export` / `env` / `unset` | Mark for child programs / list exported / remove. `PATH`, `HOME`, `USER` and `TERM` are exported by default. |
 | `[ ... ]` | Test (also usable interactively). |
 | `sleep N` | Busy-yield N seconds (250 Hz PIT). |
