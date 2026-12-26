@@ -11,12 +11,8 @@
  *     actions that terminate transition the task to TASK_DEAD so the
  *     existing reaper picks it up via the slot-reuse path - no inline
  *     PD/fd free, which was the regression source pre-#128.
- *   - User-defined handlers are stored but not yet invoked.  Invoking
- *     them needs a ring-3 trampoline + sigreturn syscall to unwind the
- *     interrupted frame; that lands in a follow-up slice.  Until then a
- *     signal with a user handler installed stays pending - it will be
- *     delivered once the trampoline goes in, no API churn at the user
- *     interface.
+ *   - User handlers run through a frame on the user stack that ends in
+ *     SYS_SIGRETURN; see signal_check_user().
  *   - SIGKILL and SIGSTOP cannot have their disposition overridden.
  *     SIGKILL always terminates regardless of mask or installed handler.
  *
@@ -33,6 +29,8 @@
 #include <kernel/isr.h>
 #include <kernel/syscall.h>
 #include <kernel/vmm.h>
+#include <kernel/timer.h>
+#include <kernel/uaccess.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -43,7 +41,7 @@
 extern struct task *task_get(int i);
 extern int          task_count(void);
 
-static sig_handler_t s_handlers[MAX_TASKS][NSIG];
+static ksigaction_t s_actions[MAX_TASKS][NSIG];
 
 /* Map a task_t* back to its slot index by linear search across the
  * pool.  task_count() is tiny (≤ MAX_TASKS) so this is cheaper than
@@ -97,8 +95,80 @@ void sig_task_init(struct task *t)
     int slot = slot_of(t);
     if (slot < 0)
         return;
-    for (int s = 0; s < NSIG; s++)
-        s_handlers[slot][s] = SIG_DFL;
+    memset(s_actions[slot], 0, sizeof(s_actions[slot]));   /* SIG_DFL */
+    t->alarm_at = 0;
+    t->alarm_interval = 0;
+}
+
+void sig_task_fork(struct task *child, struct task *parent)
+{
+    int c = slot_of(child), p = slot_of(parent);
+    if (c < 0 || p < 0)
+        return;
+    memcpy(s_actions[c], s_actions[p], sizeof(s_actions[c]));
+    child->sig_mask = parent->sig_mask;
+}
+
+int sig_action(struct task *t, int signo, const ksigaction_t *act, ksigaction_t *old)
+{
+    int slot = slot_of(t);
+    if (slot < 0 || signo < 1 || signo > SIG_MAX)
+        return -1;
+    if (act && (signo == SIGKILL || signo == SIGSTOP))
+        return -1;
+    ksigaction_t prev = s_actions[slot][signo];
+    if (act)
+        s_actions[slot][signo] = *act;
+    if (old)
+        *old = prev;
+    return 0;
+}
+
+/* The lowest pending, unmasked signal with a user handler, or 0. */
+static int next_caught(struct task *t)
+{
+    uint32_t ready = t->sig_pending & ~t->sig_mask;
+    for (int sig = 1; ready && sig <= SIG_MAX; sig++) {
+        if (!(ready & SIG_BIT(sig)) || sig == SIGKILL)
+            continue;
+        sig_handler_t h = sig_get_handler(t, sig);
+        if (h != SIG_DFL && h != SIG_IGN)
+            return sig;
+    }
+    return 0;
+}
+
+int sig_interrupted(void)
+{
+    struct task *t = task_current();
+    return t && next_caught(t) != 0;
+}
+
+void sig_syscall_exit(registers_t *regs, uint32_t nr)
+{
+    if (regs->eax != (uint32_t)ERESTARTSYS_RET)
+        return;
+    struct task *t = task_current();
+    int sig = t ? next_caught(t) : 0;
+    if ((regs->cs & 3u) == 3u &&
+        (!sig || (s_actions[slot_of(t)][sig].flags & SA_RESTART))) {
+        regs->eax  = nr;
+        regs->eip -= 2u;        /* back onto the int $0x80 */
+    } else {
+        regs->eax = (uint32_t)EINTR_RET;
+    }
+}
+
+uint32_t sig_set_alarm(struct task *t, uint32_t ticks, uint32_t interval)
+{
+    uint32_t now  = timer_get_ticks();
+    uint32_t left = (t->alarm_at && (int32_t)(t->alarm_at - now) > 0) ? t->alarm_at - now : 0;
+    uint32_t at   = ticks ? now + ticks : 0;
+    if (ticks && !at)
+        at = 1;                 /* 0 means "off" */
+    t->alarm_interval = interval;
+    t->alarm_at = at;
+    return left;
 }
 
 void sig_send(struct task *t, int signo)
@@ -132,7 +202,9 @@ int sig_set_handler(struct task *t, int signo, sig_handler_t handler)
     int slot = slot_of(t);
     if (slot < 0)
         return -1;
-    s_handlers[slot][signo] = handler;
+    memset(&s_actions[slot][signo], 0, sizeof(ksigaction_t));
+    s_actions[slot][signo].handler = (uint32_t)(uintptr_t)handler;
+    s_actions[slot][signo].flags   = SA_RESTART;      /* BSD signal() */
     return 0;
 }
 
@@ -141,7 +213,7 @@ static sig_handler_t handler_for(struct task *t, int signo)
     int slot = slot_of(t);
     if (slot < 0)
         return SIG_DFL;
-    return s_handlers[slot][signo];
+    return (sig_handler_t)(uintptr_t)s_actions[slot][signo].handler;
 }
 
 sig_handler_t sig_get_handler(struct task *t, int signo)
@@ -153,8 +225,13 @@ sig_handler_t sig_get_handler(struct task *t, int signo)
 
 void sig_deliver(struct task *t)
 {
-    if (!t || t->state == TASK_DEAD)
+    if (!t || t->state == TASK_DEAD || t->locks_held)
         return;
+
+    if (t->alarm_at && (int32_t)(timer_get_ticks() - t->alarm_at) >= 0) {
+        t->sig_pending |= SIG_BIT(SIGALRM);
+        t->alarm_at = t->alarm_interval ? timer_get_ticks() + t->alarm_interval : 0;
+    }
 
     uint32_t deliverable = t->sig_pending & ~t->sig_mask;
     if (!deliverable)
@@ -180,6 +257,7 @@ void sig_deliver(struct task *t)
             /* Mirror task_exit's zombie decision so a wait4-ing ring-3
              * parent can reap us (and reclaim keyboard focus); status is
              * the POSIX 128+signo shell convention. */
+            t->exit_signo = SIGKILL;
             task_terminate(t, 128 + SIGKILL);
             Serial_WriteString("[signal] pid=");
             Serial_WriteDec((uint32_t)t->pid);
@@ -208,6 +286,7 @@ void sig_deliver(struct task *t)
                 /* Mirror task_exit's zombie decision so a wait4-ing ring-3
                  * parent reaps us and reclaims keyboard focus; status is
                  * the POSIX 128+signo shell convention (e.g. SIGINT -> 130). */
+                t->exit_signo = sig;
                 task_terminate(t, 128 + sig);
                 Serial_WriteString("[signal] pid=");
                 Serial_WriteDec((uint32_t)t->pid);
@@ -220,12 +299,8 @@ void sig_deliver(struct task *t)
             continue;
         }
 
-        /* User handler installed.  Trampoline + sigreturn not yet
-         * implemented; leave the bit pending so a future delivery
-         * round picks it up once that lands.  Stop iterating so we
-         * don't spin processing this same signal repeatedly in a
-         * single delivery pass. */
-        return;
+        /* User handler: signal_check_user() runs it on the way back to
+         * ring 3.  Keep looking, a fatal signal may be waiting too. */
     }
 }
 
@@ -290,6 +365,20 @@ void sig_restore_frame(registers_t *regs, const sigframe_t *sf)
     regs->ds      = 0x23u;
 }
 
+void sig_return(registers_t *regs, const sigframe_t *sf)
+{
+    /* fxrstor needs 16-byte alignment, which interrupt entry does not give the
+     * stack, so align by hand. */
+    uint8_t raw[512 + 15], *fpu = (uint8_t *)(((uintptr_t)raw + 15u) & ~15u);
+
+    sig_restore_frame(regs, sf);
+    task_current()->sig_mask = sf->saved_mask & ~(SIG_BIT(SIGKILL) | SIG_BIT(SIGSTOP));
+    memcpy(fpu, sf->fpu, 512);
+    /* fxrstor faults on reserved MXCSR bits, and ring 3 could have set them. */
+    *(uint32_t *)(void *)(fpu + 24) &= 0xFFBFu;
+    __asm__ volatile("fxrstor (%0)" :: "r"(fpu) : "memory");
+}
+
 void signal_check_user(registers_t *regs)
 {
     /* Only consider tasks about to iret to ring 3.  The CS low two
@@ -302,74 +391,87 @@ void signal_check_user(registers_t *regs)
     if (!t)
         return;
 
-    uint32_t deliverable = t->sig_pending & ~t->sig_mask;
-    if (!deliverable)
-        return;
-
-    for (int sig = 1; sig <= SIG_MAX; sig++) {
-        uint32_t bit = SIG_BIT(sig);
-        if (!(deliverable & bit))
+    /* A fatal signal ends the task here and now, with its files closed properly.
+     * (schedule() does it for tasks that never come this way.) */
+    for (int sig = 1; !t->unkillable && sig <= SIG_MAX; sig++) {
+        uint32_t ready = t->sig_pending & (~t->sig_mask | SIG_BIT(SIGKILL));
+        if (!(ready & SIG_BIT(sig)) || !sig_default_terminates(sig) ||
+            (sig != SIGKILL && sig_get_handler(t, sig) != SIG_DFL))
             continue;
-        sig_handler_t h = sig_get_handler(t, sig);
-        /* SIG_DFL and SIG_IGN are sig_deliver()'s job; SIGKILL has no
-         * handler override.  Anything else is a user pointer. */
-        if (h == SIG_DFL || h == SIG_IGN)
-            continue;
-        if (sig == SIGKILL)
-            continue;
-
-        /* Place sigframe just below the current user esp.  The page is
-         * mapped (it's the ring-3 stack page) so direct writes via the
-         * same CR3 are safe.  Sigframe is ~70 bytes, well under one
-         * page, so we don't cross the stack-page boundary in practice. */
-        uint32_t base = regs->useresp - sizeof(sigframe_t);
-        if (!sig_frame_in_stack(base)) {
-            Serial_WriteString("[signal] no user stack for handler; killing pid=");
-            Serial_WriteDec((uint32_t)t->pid);
-            Serial_WriteString("\n");
-            t->exit_status = SIGSEGV;
-            task_exit();   /* noreturn */
-        }
-        sigframe_t *uf = (sigframe_t *)(uintptr_t)base;
-
-        uf->ret_addr     = base + (uint32_t)offsetof(sigframe_t, trampoline);
-        uf->signo        = (uint32_t)sig;
-        uf->saved_eip    = regs->eip;
-        uf->saved_cs     = regs->cs;
-        uf->saved_eflags = regs->eflags;
-        uf->saved_useresp= regs->useresp;
-        uf->saved_ss     = regs->ss;
-        uf->saved_eax    = regs->eax;
-        uf->saved_ebx    = regs->ebx;
-        uf->saved_ecx    = regs->ecx;
-        uf->saved_edx    = regs->edx;
-        uf->saved_esi    = regs->esi;
-        uf->saved_edi    = regs->edi;
-        uf->saved_ebp    = regs->ebp;
-        uf->saved_ds     = regs->ds;
-        uf->magic        = SIGFRAME_MAGIC;
-        memcpy(uf->trampoline, s_sigreturn_trampoline,
-               sizeof(s_sigreturn_trampoline));
-
-        /* Redirect iret to the handler with esp at the sigframe head.
-         * Handler is invoked cdecl with [esp]=ret_addr, [esp+4]=signo. */
-        regs->useresp = base;
-        regs->eip     = (uint32_t)(uintptr_t)h;
-
-        /* Clear pending so we don't re-deliver before the handler
-         * even gets a chance to run. */
-        t->sig_pending &= ~bit;
-
-        Serial_WriteString("[signal] deliver sig=");
-        Serial_WriteDec((uint32_t)sig);
-        Serial_WriteString(" pid=");
-        Serial_WriteDec((uint32_t)t->pid);
-        Serial_WriteString(" handler=0x");
-        Serial_WriteHex((uint32_t)(uintptr_t)h);
-        Serial_WriteString("\n");
-
-        return;   /* one signal per return-to-user pass */
+        t->exit_signo  = sig;
+        t->exit_status = 128 + sig;
+        task_exit();   /* noreturn */
     }
+
+    int sig = next_caught(t);
+    if (!sig)
+        return;
+    ksigaction_t act = s_actions[slot_of(t)][sig];
+
+    /* The ABI wants ESP + 4 on a 16-byte boundary at function entry. */
+    uint32_t base = ((regs->useresp - sizeof(sigframe_t)) & ~15u) - 4u;
+    if (!sig_frame_in_stack(base) || !uaccess_ok(base, sizeof(sigframe_t), 1)) {
+        Serial_WriteString("[signal] no user stack for handler; killing pid=");
+        Serial_WriteDec((uint32_t)t->pid);
+        Serial_WriteString("\n");
+        t->exit_status = SIGSEGV;
+        t->exit_signo  = SIGSEGV;
+        task_exit();   /* noreturn */
+    }
+    sigframe_t *uf = (sigframe_t *)(uintptr_t)base;
+
+    uf->ret_addr     = base + (uint32_t)offsetof(sigframe_t, trampoline);
+    uf->signo        = (uint32_t)sig;
+    uf->info         = base + (uint32_t)offsetof(sigframe_t, siginfo);
+    uf->uctx         = base + (uint32_t)offsetof(sigframe_t, ucontext);
+    uf->saved_eip    = regs->eip;
+    uf->saved_cs     = regs->cs;
+    uf->saved_eflags = regs->eflags;
+    uf->saved_useresp= regs->useresp;
+    uf->saved_ss     = regs->ss;
+    uf->saved_eax    = regs->eax;
+    uf->saved_ebx    = regs->ebx;
+    uf->saved_ecx    = regs->ecx;
+    uf->saved_edx    = regs->edx;
+    uf->saved_esi    = regs->esi;
+    uf->saved_edi    = regs->edi;
+    uf->saved_ebp    = regs->ebp;
+    uf->saved_ds     = regs->ds;
+    uf->magic        = SIGFRAME_MAGIC;
+    /* rt_sigsuspend swapped the mask; the handler's return puts it back. */
+    uf->saved_mask   = t->sig_suspended ? t->sig_saved_mask : t->sig_mask;
+    t->sig_suspended = 0;
+    memcpy(uf->trampoline, s_sigreturn_trampoline, sizeof(s_sigreturn_trampoline));
+
+    memset(uf->siginfo, 0, sizeof(uf->siginfo));
+    uf->siginfo[0] = (uint32_t)sig;
+
+    /* Linux gregs order, so that programs which look at the context can. */
+    uint32_t *g = uf->ucontext;
+    memset(g, 0, sizeof(uf->ucontext));
+    g[5]  = t->tls_gs; g[6]  = regs->ds;  g[7]  = regs->ds;      g[8]  = regs->ds;
+    g[9]  = regs->edi; g[10] = regs->esi; g[11] = regs->ebp;     g[12] = regs->useresp;
+    g[13] = regs->ebx; g[14] = regs->edx; g[15] = regs->ecx;     g[16] = regs->eax;
+    g[19] = regs->eip; g[20] = regs->cs;  g[21] = regs->eflags;  g[22] = regs->useresp;
+    g[23] = regs->ss;  g[25] = uf->saved_mask; g[27] = uf->saved_mask;
+
+    /* The kernel leaves the FPU alone, so it still holds the program's state. */
+    uint8_t raw[512 + 15], *fpu = (uint8_t *)(((uintptr_t)raw + 15u) & ~15u);
+    __asm__ volatile("fxsave (%0)" :: "r"(fpu) : "memory");
+    memcpy(uf->fpu, fpu, 512);
+
+    /* Redirect iret to the handler with esp at the sigframe head.
+     * Handler is invoked cdecl with [esp]=ret_addr, [esp+4]=signo. */
+    regs->useresp = base;
+    regs->eip     = act.handler;
+    regs->eflags &= ~0x500u;            /* TF, DF */
+
+    t->sig_pending &= ~SIG_BIT(sig);
+    t->sig_mask |= act.mask[0] & ~(SIG_BIT(SIGKILL) | SIG_BIT(SIGSTOP));
+    if (!(act.flags & SA_NODEFER))
+        t->sig_mask |= SIG_BIT(sig);
+    if (act.flags & SA_RESETHAND)
+        sig_set_handler(t, sig, SIG_DFL);
 }
 
 int sig_check_and_clear(int signo)

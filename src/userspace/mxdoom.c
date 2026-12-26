@@ -68,7 +68,7 @@ int main(int argc, char **argv)
         int kk; while((kk=mx_key(&c))>=0){ (void)kk; }
         int moved=(c.mx!=lmx||c.my!=lmy); lmx=c.mx; lmy=c.my;
         if(!(first||c.mpressed||c.mreleased||moved||c.resized)){ sys_yield(); continue; }
-        first=0;
+        first=c.mreleased;      /* a click changes labels already drawn: draw again */
 
         gfx_surface *s=&c.surf;
         gfx_fill(s,0,0,s->w,s->h,COL_BG);

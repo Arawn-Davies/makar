@@ -233,44 +233,16 @@ The userspace libc shim depends on these kernel surfaces:
 | TLS through `set_thread_area` | present |
 | auxv | present |
 
-## Static musl Bring-Up
+## Programs that use musl
 
-The branch adds the main pieces a static i386 musl binary expects during early
-startup:
+Programs built on a development machine with `i686-makar-gcc` use musl, a complete C
+library, instead of this shim. They can be static, or share `/lib/libc.so`.
+`toolchain/README.md` covers building the compiler and using it.
 
-- ELF auxv:
-  - `AT_PAGESZ`
-  - `AT_RANDOM`
-  - `AT_NULL`
-- `set_thread_area(243)`:
-  - one TLS GDT slot at index 6
-  - `%gs = 0x33`
-  - scheduler restore for TLS-active tasks
-- `exit_group(252)` as process exit
-- `set_tid_address(258)` returning the task pid
-- `rt_sigprocmask(175)` startup stub
-- `ioctl(54)` returning `-ENOTTY`
-- `futex(240)` startup stub for the single-threaded bring-up case
-- anonymous `mmap2(192)`
-- `munmap(91)`
-- FPU state preservation
+`system()` and `popen()` run `/bin/sh`, which is a copy of `/apps/sh.elf`.
 
-Remaining work for a comfortable musl environment:
-
-- implement any missing startup syscall discovered by real binaries
-- implement `writev` if the chosen musl build path requires it
-- make errno behavior consistent across wrappers
-- package musl headers and archives into the Makar sysroot
-- add more complete signal-mask semantics
-- decide how much thread support is actually desired
-- support file-backed mmap and `mprotect` if future programs need them
-
-The immediate proof target is a tiny static musl i386 program linked high
-enough for Makar's loader, such as:
-
-```c
-int main(void) { return 42; }
-```
+Not supported: threads, and terminal control (`tcsetattr` and friends). See
+[POSIX compatibility](posix.md) for the rest.
 
 ## TinyCC vs musl
 
@@ -280,8 +252,8 @@ TinyCC currently uses the Makar libc shim. This is deliberate:
 - TCC's needs are known and covered by `libc-tcc.sh`
 - the generated binaries are static ET_EXEC files that Makar can load directly
 
-musl is the next compatibility target for outside programs. It does not
-replace the value of the small in-tree shim for OS-native development.
+musl is for programs from elsewhere, compiled on another machine. TCC does not
+link against it yet.
 
 ## Test Coverage
 

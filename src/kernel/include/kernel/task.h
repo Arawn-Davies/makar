@@ -44,6 +44,9 @@ typedef enum {
     TASK_BLOCKED = 4,
 } task_state_t;
 
+/* Real, effective and saved ids, as in setresuid(2).  0 is root. */
+typedef struct { uint32_t uid, euid, suid, gid, egid, sgid; } task_cred_t;
+
 typedef struct task {
     /* --- scheduler core --- */
     uint32_t      esp;       /* saved stack pointer (only valid when not running) */
@@ -63,6 +66,7 @@ typedef struct task {
      * Filled in by SYS_EXIT before transitioning to TASK_ZOMBIE; read by
      * a wait4-ing parent via SYS_WAIT4. */
     int           exit_status;
+    int           exit_signo;   /* signal that killed the task, 0 = it exited */
 
     /* --- user memory --- */
     uint32_t      user_brk;  /* current user-space heap break (0 = not a user process) */
@@ -96,6 +100,16 @@ typedef struct task {
      * sig_mask:    bitmask of currently blocked signals (SIGKILL/SIGSTOP cannot be blocked). */
     uint32_t      sig_pending;
     uint32_t      sig_mask;
+    uint32_t      sig_saved_mask;  /* mask to restore after rt_sigsuspend     */
+    uint8_t       sig_suspended;   /* sig_saved_mask is valid                 */
+    uint32_t      alarm_at;        /* tick at which to raise SIGALRM, 0 = off */
+    uint32_t      alarm_interval;  /* setitimer reload, in ticks              */
+
+    /* --- credentials and job control (inherited by fork, kept by exec) --- */
+    task_cred_t   cred;
+    char          user[33];     /* whose euid it is; "" until it is set.  See cred.c */
+    int           pgid, sid;
+    uint32_t      umask;
 
     /* --- file descriptors ---
      * Per-task table; fds 0/1/2 pre-bound to stdin/stdout/stderr at
@@ -112,6 +126,10 @@ typedef struct task {
      * installed handlers still run normally; only the kernel-driven
      * termination path is gated. */
     int           unkillable;
+
+    /* How many of the kernel's sleeping locks this task holds.  A fatal signal
+     * waits until there are none: a dead task never unlocks. */
+    int           locks_held;
 
     /* Set the first time this task calls SYS_PUTCH_AT or SYS_TTY_CLEAR.
      * Used by shell_exec_elf to decide whether to repaint after a
@@ -224,6 +242,11 @@ void preempt_disable(void);
 void preempt_enable(void);
 int  sched_can_preempt(void);   /* 1 iff the timer may yield right now */
 
+/* Called by every lock that others wait for with task_yield(): after taking it,
+ * before interrupts come back on, and after releasing it. */
+void task_lock_taken(void);
+void task_lock_released(void);
+
 /*
  * task_exit – terminate the calling task.
  *
@@ -258,11 +281,7 @@ task_t *task_by_pid(int pid);
 /*
  * task_is_admin – the single privilege check for admin syscalls.
  *
- * Makar has no user model yet, so this currently returns 1 for every
- * task (boot tasks, shell-spawned children, ktest, idle).  When a real
- * login/uid model lands, this is the one place that gains the actual
- * uid/cap check — every admin syscall calls through here so the
- * authorization surface stays auditable.
+ * What else a user may not do is in cred.c.
  *
  * Returns 1 if `t` (NULL = task_current()) may invoke privileged
  * syscalls, 0 otherwise.

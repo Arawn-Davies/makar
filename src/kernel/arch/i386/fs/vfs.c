@@ -42,6 +42,7 @@
 #include <kernel/partition.h>
 #include <kernel/tty.h>
 #include <kernel/heap.h>
+#include <kernel/cred.h>
 #include <kernel/task.h>
 #include <string.h>
 #include <stddef.h>
@@ -350,6 +351,7 @@ static int backend_cd(vfs_mount_t *m, const char *p)
     switch (m->backend) {
     case VFS_BACKEND_EXT2:  r = ext2_cd(p); break;
     case VFS_BACKEND_FAT32: r = fat32_cd(p); break;
+    case VFS_BACKEND_TMPFS: r = tmpfs_is_dir(m->drive, p) ? 0 : -1; break;
     default:                r = 0; break;   /* flat backends accept any "/X" */
     }
     if (_dk) vfs_fs_unlock();
@@ -386,6 +388,7 @@ void vfs_fs_lock(void)
         uint32_t fl = fs_irq_save();
         if (s_fs_owner == -1 || s_fs_owner == me) {
             s_fs_owner = me; s_fs_depth++;
+            task_lock_taken();
             fs_irq_restore(fl);
             return;
         }
@@ -396,7 +399,10 @@ void vfs_fs_lock(void)
 void vfs_fs_unlock(void)
 {
     uint32_t fl = fs_irq_save();
-    if (s_fs_depth > 0 && --s_fs_depth == 0) s_fs_owner = -1;
+    if (s_fs_depth > 0) {
+        if (--s_fs_depth == 0) s_fs_owner = -1;
+        task_lock_released();
+    }
     fs_irq_restore(fl);
 }
 
@@ -515,6 +521,7 @@ static int backend_delete_dir(vfs_mount_t *m, const char *p)
     switch (m->backend) {
     case VFS_BACKEND_EXT2:  r = ext2_delete_dir(p); break;
     case VFS_BACKEND_FAT32: r = fat32_delete_dir(p); break;
+    case VFS_BACKEND_TMPFS: r = tmpfs_rmdir(m->drive, p); break;
     default: r = -1; break;
     }
     if (_dk) vfs_fs_unlock();
@@ -560,11 +567,13 @@ static int backend_complete(vfs_mount_t *m, const char *p, const char *pre,
 
 static void backend_unmount(vfs_backend_t b)
 {
+    vfs_fs_lock();
     switch (b) {
     case VFS_BACKEND_EXT2:  ext2_unmount(); break;
     case VFS_BACKEND_FAT32: fat32_unmount(); break;
     default: break;   /* in-RAM + read-only backends have nothing to flush */
     }
+    vfs_fs_unlock();
 }
 
 /* -------------------------------------------------------------------------
@@ -653,6 +662,8 @@ void vfs_init(void)
 }
 
 const char *vfs_getcwd(void) { return cwd_buf(); }
+
+void vfs_abspath(const char *path, char out[VFS_PATH_MAX]) { path_resolve(path, out); }
 
 void vfs_set_boot_drive(uint32_t biosdev) { s_boot_biosdev = biosdev; }
 
@@ -937,7 +948,7 @@ void vfs_ensure_root_home(void)
  * Mount/umount/mkdir-mountpoint user API (unchanged semantics)
  * ---------------------------------------------------------------------- */
 
-int vfs_mount_hd(uint8_t drive, uint32_t lba, const char *name, int *out_fs)
+static int mount_hd_locked(uint8_t drive, uint32_t lba, const char *name, int *out_fs)
 {
     if (!name || !*name) return -1;
     for (const char *q = name; *q; q++) if (*q == '/') return -1;
@@ -960,6 +971,14 @@ int vfs_mount_hd(uint8_t drive, uint32_t lba, const char *name, int *out_fs)
     apply_cwd_fixup(fixup_cwd_mounted, s_mounts[mi].mountpoint);
     if (out_fs) *out_fs = (b == VFS_BACKEND_EXT2) ? 2 : 1;   /* legacy enum */
     return 0;
+}
+
+int vfs_mount_hd(uint8_t drive, uint32_t lba, const char *name, int *out_fs)
+{
+    vfs_fs_lock();
+    int r = mount_hd_locked(drive, lba, name, out_fs);
+    vfs_fs_unlock();
+    return r;
 }
 
 int vfs_make_mountpoint(const char *name)
@@ -1043,9 +1062,12 @@ int vfs_statfs(uint32_t *total_kb, uint32_t *free_kb)
 {
     for (int i = 0; i < s_nmounts; i++) {
         if (s_mounts[i].mountpoint[0] == '/' && s_mounts[i].mountpoint[1] == '\0') {
-            if (s_mounts[i].backend == VFS_BACKEND_EXT2)
-                return ext2_statfs(total_kb, free_kb);
-            return -1;
+            if (s_mounts[i].backend != VFS_BACKEND_EXT2)
+                return -1;
+            vfs_fs_lock();
+            int r = ext2_statfs(total_kb, free_kb);
+            vfs_fs_unlock();
+            return r;
         }
     }
     return -1;
@@ -1206,6 +1228,7 @@ int vfs_cd(const char *path)
 {
     char abs[VFS_PATH_MAX];
     path_resolve(path, abs);
+    if (!cred_may_access(abs, 0)) return -1;
     const char *drv;
     int idx = vfs_route(abs, &drv);
     char *cwd = cwd_buf();
@@ -1222,6 +1245,7 @@ int vfs_cd(const char *path)
     switch (m->backend) {
     case VFS_BACKEND_EXT2:
     case VFS_BACKEND_FAT32:
+    case VFS_BACKEND_TMPFS:
         if (backend_cd(m, drv) != 0) {
             t_writestring("cd: directory not found\n"); return -1;
         }
@@ -1234,7 +1258,6 @@ int vfs_cd(const char *path)
     case VFS_BACKEND_PROCFS:
     case VFS_BACKEND_DEVFS:
     case VFS_BACKEND_LOGFS:
-    case VFS_BACKEND_TMPFS:
         /* Synthetic backends are flat: only the mount root itself is a dir. */
         if (drv[0] == '/' && drv[1] == '\0') {
             strncpy(cwd, abs, VFS_PATH_MAX - 1); cwd[VFS_PATH_MAX - 1] = '\0';
@@ -1293,6 +1316,7 @@ int vfs_mkdir(const char *path)
 {
     char abs[VFS_PATH_MAX];
     path_resolve(path, abs);
+    if (!cred_may_access(abs, 1)) return -1;
 
     /* mkdir /mnt/<name> -> create empty mountpoint. */
     char mpname[VFS_MOUNT_NAME_MAX];
@@ -1324,10 +1348,43 @@ int vfs_mkdir(const char *path)
  * vfs_read_file / vfs_write_file
  * ---------------------------------------------------------------------- */
 
+static int real_file_exists(const char *abs)
+{
+    const char *drv;
+    int idx = vfs_route(abs, &drv);
+    if (idx < 0 || s_mounts[idx].backend == VFS_BACKEND_NONE) return 0;
+    return backend_file_exists(&s_mounts[idx], drv);
+}
+
+/* path_resolve for the calls that only read.  Files that libc expects in /etc
+ * and that the kernel can supply stand in until someone creates a real one. */
+static void path_resolve_read(const char *path, char *out)
+{
+    path_resolve(path, out);
+    if (strcmp(out, "/etc/resolv.conf") == 0 && !real_file_exists(out))
+        strcpy(out, PROCFS_MOUNT "/resolv.conf");
+    /* These two always: the kernel goes by /etc/shadow, and a file that said
+     * something else would be wrong. */
+    else if (strcmp(out, "/etc/passwd") == 0 || strcmp(out, "/etc/group") == 0) {
+        char name[8];
+        strcpy(name, out + 5);
+        strcpy(out, PROCFS_MOUNT "/");
+        strcat(out, name);
+    }
+}
+
 int vfs_read_file(const char *path, void *buf, uint32_t bufsz, uint32_t *out_sz)
 {
     char abs[VFS_PATH_MAX];
     path_resolve(path, abs);
+    if (!cred_may_access(abs, 0)) return -1;
+    return vfs_read_system_file(abs, buf, bufsz, out_sz);
+}
+
+int vfs_read_system_file(const char *path, void *buf, uint32_t bufsz, uint32_t *out_sz)
+{
+    char abs[VFS_PATH_MAX];
+    path_resolve_read(path, abs);
     const char *drv;
     int idx = vfs_route(abs, &drv);
     if (idx < 0 || s_mounts[idx].backend == VFS_BACKEND_NONE) return -1;
@@ -1337,7 +1394,7 @@ int vfs_read_file(const char *path, void *buf, uint32_t bufsz, uint32_t *out_sz)
 long vfs_read_at(const char *path, uint32_t off, void *buf, uint32_t len)
 {
     char abs[VFS_PATH_MAX];
-    path_resolve(path, abs);
+    path_resolve_read(path, abs);
     const char *drv;
     int idx = vfs_route(abs, &drv);
     if (idx < 0 || s_mounts[idx].backend == VFS_BACKEND_NONE) return -1;
@@ -1347,7 +1404,7 @@ long vfs_read_at(const char *path, uint32_t off, void *buf, uint32_t len)
 int vfs_path_is_disk(const char *path)
 {
     char abs[VFS_PATH_MAX];
-    path_resolve(path, abs);
+    path_resolve_read(path, abs);
     const char *drv;
     int idx = vfs_route(abs, &drv);
     if (idx < 0) return 0;
@@ -1358,6 +1415,7 @@ int vfs_write_file(const char *path, const void *buf, uint32_t size)
 {
     char abs[VFS_PATH_MAX];
     path_resolve(path, abs);
+    if (!cred_may_access(abs, 1)) return -1;
     const char *drv;
     int idx = vfs_route(abs, &drv);
     if (idx < 0 || s_mounts[idx].backend == VFS_BACKEND_NONE) return -1;
@@ -1371,6 +1429,7 @@ int vfs_delete_file(const char *path)
 {
     char abs[VFS_PATH_MAX];
     path_resolve(path, abs);
+    if (!cred_may_access(abs, 1)) return -1;
     const char *drv;
     int idx = vfs_route(abs, &drv);
     if (idx < 0 || s_mounts[idx].backend == VFS_BACKEND_NONE) return -1;
@@ -1382,6 +1441,7 @@ int vfs_delete_dir(const char *path)
 {
     char abs[VFS_PATH_MAX];
     path_resolve(path, abs);
+    if (!cred_may_access(abs, 1)) return -1;
     /* rmdir /mnt/<name> -> remove empty mountpoint. */
     char mpname[VFS_MOUNT_NAME_MAX];
     if (mnt_leaf(abs, mpname, sizeof(mpname))) {
@@ -1403,6 +1463,7 @@ int vfs_rename(const char *old_path, const char *new_path)
     char old_abs[VFS_PATH_MAX], new_abs[VFS_PATH_MAX];
     path_resolve(old_path, old_abs);
     path_resolve(new_path, new_abs);
+    if (!cred_may_access(old_abs, 1) || !cred_may_access(new_abs, 1)) return -1;
     const char *old_drv, *new_drv;
     int oi = vfs_route(old_abs, &old_drv);
     int ni = vfs_route(new_abs, &new_drv);
@@ -1410,34 +1471,45 @@ int vfs_rename(const char *old_path, const char *new_path)
     if (s_mounts[oi].backend != s_mounts[ni].backend) return -1;
     pagecache_invalidate(old_abs);
     pagecache_invalidate(new_abs);
+    int r = -1;
+    vfs_fs_lock();
     if (s_mounts[oi].backend == VFS_BACKEND_EXT2)
-        return ext2_file_exists(old_drv) ? ext2_rename_file(old_drv, new_drv)
-                                          : ext2_rename_dir(old_drv, new_drv);
-    if (s_mounts[oi].backend == VFS_BACKEND_FAT32)
-        return fat32_file_exists(old_drv) ? fat32_rename_file(old_drv, new_drv)
-                                           : fat32_rename_dir(old_drv, new_drv);
-    return -1;
+        r = ext2_file_exists(old_drv) ? ext2_rename_file(old_drv, new_drv)
+                                      : ext2_rename_dir(old_drv, new_drv);
+    else if (s_mounts[oi].backend == VFS_BACKEND_FAT32)
+        r = fat32_file_exists(old_drv) ? fat32_rename_file(old_drv, new_drv)
+                                       : fat32_rename_dir(old_drv, new_drv);
+    else if (s_mounts[oi].backend == VFS_BACKEND_TMPFS &&
+             s_mounts[oi].drive == s_mounts[ni].drive)
+        r = tmpfs_rename(s_mounts[oi].drive, old_drv, new_drv);
+    vfs_fs_unlock();
+    return r;
 }
 
 int vfs_file_exists(const char *path)
 {
     char abs[VFS_PATH_MAX];
-    path_resolve(path, abs);
-    const char *drv;
-    int idx = vfs_route(abs, &drv);
-    if (idx < 0 || s_mounts[idx].backend == VFS_BACKEND_NONE) return 0;
-    return backend_file_exists(&s_mounts[idx], drv);
+    path_resolve_read(path, abs);
+    if (!cred_may_access(abs, 0)) return 0;
+    return real_file_exists(abs);
 }
 
 /* -------------------------------------------------------------------------
  * vfs_stat: per-backend size + kind probe (no eager-load).
  * ---------------------------------------------------------------------- */
+/* FAT32 and ISO9660 can only tell a directory by listing it. */
+static void stat_dir_cb(const char *name, int is_dir, void *ctx)
+{
+    (void)name; (void)is_dir; (void)ctx;
+}
+
 int vfs_stat(const char *path, vfs_stat_info_t *out)
 {
     if (!out) return -1;
     out->size = 0; out->kind = VFS_STAT_FILE;
     char abs[VFS_PATH_MAX];
-    path_resolve(path, abs);
+    path_resolve_read(path, abs);
+    if (!cred_may_access(abs, 0)) return -1;
 
     /* Virtual / and /mnt always exist as directories. */
     if (strcmp(abs, "/") == 0 || strcmp(abs, "/mnt") == 0) {
@@ -1459,30 +1531,36 @@ int vfs_stat(const char *path, vfs_stat_info_t *out)
     switch (m->backend) {
     case VFS_BACKEND_EXT2: {
         uint32_t sz = 0; int isdir = 0;
-        if (ext2_stat(drv, &sz, &isdir) != 0) return -1;
+        vfs_fs_lock();
+        int rc = ext2_stat(drv, &sz, &isdir);
+        vfs_fs_unlock();
+        if (rc != 0) return -1;
         out->size = sz; out->kind = isdir ? VFS_STAT_DIR : VFS_STAT_FILE;
         return 0;
     }
     case VFS_BACKEND_FAT32: {
         uint32_t sz = 0;
-        if (fat32_read_file(drv, NULL, 0xFFFFFFFFu, &sz) == 0) {
+        if (backend_read_file(m, drv, NULL, 0xFFFFFFFFu, &sz) == 0) {
             out->size = sz; out->kind = VFS_STAT_FILE; return 0;
         }
-        return -1;
+        if (backend_complete(m, drv, "", stat_dir_cb, NULL) != 0) return -1;
+        out->kind = VFS_STAT_DIR; return 0;
     }
     case VFS_BACKEND_ISO9660: {
         uint32_t sz = 0;
-        if (iso9660_read_file(m->drive, drv, NULL, 0xFFFFFFFFu, &sz) == 0) {
+        if (backend_read_file(m, drv, NULL, 0xFFFFFFFFu, &sz) == 0) {
             out->size = sz; out->kind = VFS_STAT_FILE; return 0;
         }
-        return -1;
+        if (backend_complete(m, drv, "", stat_dir_cb, NULL) != 0) return -1;
+        out->kind = VFS_STAT_DIR; return 0;
     }
     case VFS_BACKEND_PROCFS: {
         if (!procfs_file_exists(drv)) return -1;
-        uint8_t *s = (uint8_t *)kmalloc(4096);
+        /* /proc/hardware is the longest: 128 devices at most. */
+        uint8_t *s = (uint8_t *)kmalloc(16u * 1024u);
         if (!s) return -1;
         uint32_t got = 0;
-        int rc = procfs_read_file(drv, s, 4096, &got);
+        int rc = procfs_read_file(drv, s, 16u * 1024u, &got);
         kfree(s);
         if (rc != 0) return -1;
         out->size = got; out->kind = VFS_STAT_FILE; return 0;
@@ -1497,6 +1575,7 @@ int vfs_stat(const char *path, vfs_stat_info_t *out)
         out->size = got; out->kind = VFS_STAT_FILE; return 0;
     }
     case VFS_BACKEND_TMPFS: {
+        if (tmpfs_is_dir(m->drive, drv)) { out->kind = VFS_STAT_DIR; return 0; }
         long sz = tmpfs_size(m->drive, drv);
         if (sz < 0) return -1;
         out->size = (uint32_t)sz; out->kind = VFS_STAT_FILE; return 0;
@@ -1505,7 +1584,9 @@ int vfs_stat(const char *path, vfs_stat_info_t *out)
         uint32_t dev_sz = 0;
         int node = vfs_blockdev_lookup(abs, &dev_sz);
         if (node < 0) return -1;
-        out->size = dev_sz; out->kind = VFS_STAT_BLOCKDEV; return 0;
+        out->size = dev_sz;
+        out->kind = devfs_node_is_char(node) ? VFS_STAT_CHARDEV : VFS_STAT_BLOCKDEV;
+        return 0;
     }
     default: return -1;
     }
@@ -1515,6 +1596,7 @@ int vfs_blockdev_lookup(const char *path, uint32_t *size_out)
 {
     char abs[VFS_PATH_MAX];
     path_resolve(path, abs);
+    if (!cred_may_access(abs, 0)) return -1;
     const char *drv;
     int idx = vfs_route(abs, &drv);
     if (idx < 0 || s_mounts[idx].backend != VFS_BACKEND_DEVFS) return -1;
@@ -1542,6 +1624,7 @@ int vfs_complete(const char *dir, const char *prefix,
 {
     char abs[VFS_PATH_MAX];
     path_resolve(dir ? dir : cwd_buf(), abs);
+    if (!cred_may_access(abs, 0)) return -1;
     if (strcmp(abs, "/") == 0) {
         /* Enumerate immediate-child mount points + the rootfs contents. */
         if (cb) {

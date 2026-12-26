@@ -66,6 +66,9 @@ void preempt_enable(void)
     if (__atomic_load_n(&s_preempt_count, __ATOMIC_SEQ_CST) > 0)
         __atomic_sub_fetch(&s_preempt_count, 1, __ATOMIC_SEQ_CST);
 }
+void task_lock_taken(void)    { if (current_task) current_task->locks_held++; }
+void task_lock_released(void) { if (current_task) current_task->locks_held--; }
+
 /* The timer may yield only when no section has asked to stay atomic and the
  * scheduler isn't already mid-switch.  Independent of g_preempt_enabled: in the
  * legacy mode the timer still preempts ring-3 between syscalls as before. */
@@ -278,8 +281,14 @@ task_t *task_create(const char *name, void (*entry)(void))
     t->pid         = next_pid++;
     t->parent_pid  = current_task ? current_task->pid : 0;
     t->exit_status = 0;
+    t->exit_signo  = 0;
+    t->pgid        = t->sid = t->pid;
+    t->umask       = 022;
+    memset(&t->cred, 0, sizeof(t->cred));      /* root */
+    t->user[0]     = '\0';
     ipc_task_init(t);   /* reset IPC state (covers reused slots too) */
     t->kticks      = 0;
+    t->locks_held  = 0;
     t->unkillable  = 0;     /* default: ordinary task, no protection   */
     t->fb_touched  = 0;     /* clean slate even when reclaiming a DEAD slot
                              * whose prior occupant ran a fullscreen ELF;
@@ -406,12 +415,23 @@ task_t *task_fork(registers_t *parent_regs)
     t->user_brk    = current_task->user_brk;
     t->user_brk_base = current_task->user_brk_base;
     t->mmap_next   = current_task->mmap_next;
-    fpu_init_state(t->fpu_state);   /* child starts clean (fork+exec common path) */
-    t->tls_gs = 0x23u; t->tls_active = 0;
+    fpu_save(t->fpu_state);         /* the FPU still holds the caller's state */
+    t->tls_gs     = current_task->tls_gs;
+    t->tls_base   = current_task->tls_base;
+    t->tls_limit  = current_task->tls_limit;
+    t->tls_pages  = current_task->tls_pages;
+    t->tls_active = current_task->tls_active;
+    memcpy(&t->cred, &current_task->cred, sizeof(t->cred));
+    memcpy(t->user, current_task->user, sizeof(t->user));
+    t->pgid       = current_task->pgid;
+    t->sid        = current_task->sid;
+    t->umask      = current_task->umask;
     t->pid         = next_pid++;
     t->parent_pid  = current_task->pid;       /* fork: parent is the caller */
     t->exit_status = 0;
+    t->exit_signo  = 0;
     t->kticks      = 0;
+    t->locks_held  = 0;
     t->unkillable  = 0;
     /* A freshly forked child has drawn nothing yet, so it must NOT inherit the
      * parent's fb_touched: when a parent reaps a child, SYS_WAIT4 repaints the
@@ -427,6 +447,7 @@ task_t *task_fork(registers_t *parent_regs)
                              * but the only consumer is in-kernel shell */
 
     sig_task_init(t);
+    sig_task_fork(t, current_task);
 
     /* Inherit cwd + tty from parent.
      * VTTY_ROOT_SLOT children (ls, cat, command substitutions) must
@@ -493,18 +514,11 @@ task_t *task_current(void)
     return current_task;
 }
 
-/*
- * task_is_admin – the one privilege check for admin syscalls.
- *
- * No user model yet; every task runs as root.  When uid/cap support
- * lands this becomes the single point where the actual check goes
- * (e.g. `return t->uid == 0 || (t->caps & CAP_SYS_ADMIN);`).
- */
+/* task_is_admin - the one privilege check for admin syscalls. */
 int task_is_admin(task_t *t)
 {
     if (!t) t = current_task;
-    (void)t;
-    return 1;
+    return !t || t->cred.euid == 0;
 }
 
 task_t *task_get(int i)
@@ -634,14 +648,9 @@ static void schedule(void)
      * here is valid. */
     fpu_save(prev->fpu_state);
     fpu_restore(current_task->fpu_state);
-    task_switch(&prev->esp, current_task->esp);
-
-    /* We are now running as current_task.  Restore its TLS: reprogram the
-     * shared GDT TLS slot from this task's base/limit and reload %gs.  The
-     * ISR path no longer touches %gs, so this is what keeps each ring-3
-     * task's thread pointer (set_thread_area) correct across switches.
-     * (Only the re-entered path runs here; fresh tasks set %gs via ring3.S
-     * + their own set_thread_area call.) */
+    /* Point the shared GDT TLS slot and %gs at the incoming task's thread block.
+     * Before the switch, because a forked child never runs what follows it; the
+     * kernel itself does not use %gs. */
     if (current_task->tls_active)
         gdt_set_tls(current_task->tls_base, current_task->tls_limit,
                     current_task->tls_pages, 1);
@@ -649,6 +658,7 @@ static void schedule(void)
         uint16_t _sel = (uint16_t)current_task->tls_gs;
         __asm__ volatile("movw %0, %%gs" :: "r"(_sel));
     }
+    task_switch(&prev->esp, current_task->esp);
 
     /* Re-entered task: restore the IF state we had on entry to this
      * invocation of schedule().  task_switch's popfl already restored
@@ -690,6 +700,7 @@ void task_terminate(task_t *t, int status)
     surface_release_task(t);
 
     t->exit_status = status;
+    fd_table_hangup(t->fd_table);   /* no-op after task_exit's full close */
 
     /* Decide whether to leave a zombie behind for wait4.  Only makes
      * sense when the parent is a live ring-3 task that could plausibly
@@ -699,14 +710,26 @@ void task_terminate(task_t *t, int status)
     int leave_zombie = 0;
     if (t->parent_pid > 0) {
         task_t *p = task_by_pid(t->parent_pid);
-        if (p && p->page_dir && p->page_dir != paging_kernel_pd())
-            leave_zombie = 1;
+        if (p && p->page_dir && p->page_dir != paging_kernel_pd()) {
+            /* A parent that ignores SIGCHLD doesn't want zombies either. */
+            leave_zombie = sig_get_handler(p, SIGCHLD) != SIG_IGN;
+            sig_send(p, SIGCHLD);
+        }
     }
     t->state = leave_zombie ? TASK_ZOMBIE : TASK_DEAD;
 }
 
 void __attribute__((noreturn)) task_exit(void)
 {
+    /* Close files here, in the task's own context, where a write-back may
+     * sleep.  A reader waiting for EOF on our pipe must not depend on when
+     * this pool slot gets reused. */
+    if (current_task && current_task->fd_table) {
+        fd_table_t *fds = current_task->fd_table;
+        current_task->fd_table = NULL;
+        fd_table_destroy(fds);
+    }
+
     disable_interrupts();
     if (current_task) {
         /* Auto-reap any of our own zombie children -- they have no

@@ -36,29 +36,30 @@ Makar currently supports:
 
 It does not currently support:
 
-- users, groups, permissions, or credentials
-- process groups, sessions, or job-control terminal ownership
+- file ownership or permissions (tasks have user and group ids)
+- job-control terminal ownership (process groups and sessions exist)
 - pthreads or clone-style user threads
-- networking or sockets
+- IPv6 and Unix-domain sockets
 - a supported in-place JIT (`tcc -run`-style) execution model — TCC compiles to
   files and `exec`s them instead
-- complete Linux signal-mask semantics
-- `select`, `poll`, or another fd readiness API
-- a termios-compatible terminal interface
+- stopping and resuming jobs (Ctrl-Z)
 
 ## Process Model
 
 | Feature | Status | Notes |
 |---|---|---|
 | `fork` | Present | Copy-on-write page-directory clone via `task_fork`. |
-| `execve` | Present | Replaces the current image with an ELF. `envp` is accepted but ignored. |
+| `execve` | Present | Replaces the current image with an ELF. Arguments and environment share 32 KiB (`E2BIG` beyond that). |
 | `wait4` | Present | Supports `WNOHANG`; `rusage` is ignored. |
 | `exit` | Present | Terminates the current task. |
 | `exit_group` | Stub | Same as `exit`; Makar has one userspace thread per process. |
 | `getpid`, `getppid` | Present | Expose `task_t.pid` and `task_t.parent_pid`. |
 | `set_tid_address` | Stub | Returns the task pid for hosted libc startup. |
-| `vfork`, `posix_spawn` | Absent | Native COW fork exists, so these are not currently needed. |
-| `clone`, pthreads | Absent | No userspace thread groups. |
+| `vfork`, `posix_spawn` | Present | Both are a plain copy-on-write fork underneath. |
+| `clone`, pthreads | Absent | `clone` takes only the flags of the two above; no threads. |
+| `setsid`, `setpgid` | Present | Inherited by `fork`. |
+| `setuid` family | Present | A task that gives up root can't get it back, and is limited to what [auth](kernel/auth.md) lists. |
+| `kill` | Present | Users other than root reach only their own tasks. |
 
 PIDs are monotonic for the boot session. The idle task is pid 1. Task slots are
 reused internally after a task becomes `TASK_DEAD`, but pid values keep
@@ -74,11 +75,12 @@ advancing.
 | `read`, `write` | Present | File, pipe, terminal, and keyboard paths. |
 | `close` | Present | Flushes dirty file buffers. |
 | `lseek` | Present | `SEEK_SET`, `SEEK_CUR`, `SEEK_END`. |
-| `dup` | Present | Allocates the lowest free fd. |
-| `dup2` | Present | Duplicates onto a requested fd, closing it first. |
+| `dup` | Present | Allocates the lowest free fd; shares the open file, offset included. |
+| `dup2` | Present | Shares the open file with a requested fd, closing it first. |
 | `pipe` | Present | 4 KiB ring with reader/writer refcounts. |
-| `fcntl` | Partial | `F_GETFL` and `F_SETFL`; only documented bits are meaningful. |
-| `stat`, `fstat` | Partial | Linux-shaped `struct stat`, limited fields, no permission enforcement. |
+| `fcntl` | Partial | Flags, `F_DUPFD` and close-on-exec; no locks. `F_SETFL` changes `O_NONBLOCK` only. |
+| `poll`, `select` | Present | Also `ppoll` and `pselect`. |
+| `stat`, `fstat` | Partial | Linux-shaped `struct stat`, limited fields. Files have no owners or modes on disk; access goes by path, see [auth](kernel/auth.md). |
 | `readdir` | Present | Makar-indexed syscall backing libc `DIR *` wrappers. |
 
 The VFS supports ISO9660, FAT32, ext2, tmpfs, devfs, procfs, and logfs. Not
@@ -88,7 +90,8 @@ read-only ISO9660, so the kernel overlays **tmpfs at the home directories**
 (`/root`, `/home`, `/home/user`) too — home writes (`~/.mxrc` etc.) succeed in
 RAM for the session, Ubuntu-live style; on an installed ext2/FAT32 root the real,
 persistent home is used. tmpfs is multi-instance (one namespace per mount), so
-these overlays never alias `/tmp`.
+these overlays never alias `/tmp`. It has directories, but like every Makar file
+system it stores no owners or modes.
 
 ## Memory APIs
 
@@ -115,13 +118,15 @@ process lifetime.
 | user handlers | Present | Delivered through a userspace sigframe and `sigreturn`. |
 | default termination | Present | Fatal default signals mark the task dead. |
 | `sigreturn` | Present | Internal trampoline syscall. |
-| `rt_sigprocmask` | Stub | Returns success for hosted libc startup; real masking is not complete. |
-| `sigaction` | Absent | Use `signal` for now. |
-| `sigsuspend`, `pause` | Absent | No blocking signal-wait API. |
-| process groups | Absent | No job-control signal model. |
+| `sigprocmask`, `sigpending` | Present | Signals 1–31. |
+| `sigaction` | Present | `SA_SIGINFO`, `SA_RESTART`, `SA_NODEFER`, `SA_RESETHAND`; no alternate stack. |
+| `sigsuspend`, `pause`, `alarm` | Present | `setitimer` with `ITIMER_REAL` too. |
+| `SIGCHLD` | Present | Sent when a child ends; ignoring it reaps children automatically. |
+| `SIGPIPE` | Absent | Writing to a closed pipe only returns `EPIPE`. |
+| stop and continue | Absent | `SIGSTOP`, `SIGTSTP` and `SIGCONT` do nothing. |
 
-Signal support is good enough for current apps and tests (`sigtest.elf`) but
-not yet a complete POSIX signal subsystem.
+`execve` resets ignored signals to the default as well as caught ones, where
+POSIX keeps them ignored.
 
 ## Time
 
@@ -134,7 +139,7 @@ not yet a complete POSIX signal subsystem.
 | `localtime`, `localtime_r` | Present | Alias UTC; no timezone database. |
 | `mktime` | Present | UTC interpretation. |
 | `strftime` | Partial | Common numeric/date specifiers. |
-| `nanosleep` | Absent | `sleep`/`usleep` spin-yield on the 250 Hz tick. |
+| `nanosleep` | Present | 4 ms resolution. The in-tree libc's `sleep`/`usleep` still spin-yield. |
 
 There is no locale or timezone database. Treat all broken-down time as UTC.
 
@@ -161,8 +166,8 @@ Linux-compatible substrate. Makar now provides:
 - `writev` (musl's buffered stdio writes through it)
 - `exit_group`
 - `set_tid_address`
-- `rt_sigprocmask` stub
-- `ioctl` returning `-ENOTTY`
+- `ioctl` for terminals (`isatty`)
+- `/bin/sh`, for `system()` and `popen()`
 - `futex` stub for the current single-threaded bring-up assumption
 
 For **dynamic** linking the loader additionally honours `PT_INTERP`
@@ -178,7 +183,7 @@ get hosted binaries through early libc initialization and dynamic relocation.
 | Header | Current coverage | Important gaps |
 |---|---|---|
 | `<stdio.h>` | `FILE *` I/O, `printf` family subset, fd-backed reads/writes | no wide char, no `popen`, incomplete buffering controls |
-| `<stdlib.h>` | allocation, conversions, `qsort`, `bsearch`, env table, `system`, `sscanf` | env does not cross `execve`; no locale/multibyte family |
+| `<stdlib.h>` | allocation, conversions, `qsort`, `bsearch`, env table, `system`, `sscanf` | no locale/multibyte family |
 | `<string.h>` | memory/string basics, `strtok`, `strtok_r`, `strerror` | no collation/locale transforms |
 | `<unistd.h>` | common declarations and thin wrappers: fd I/O, `dup`, `pipe`, pids, cwd, sleep | no `alarm`, `pause`; no POSIX `fork`/`exec` wrappers yet |
 | `<dirent.h>` | `opendir`, `readdir`, `closedir` | backed by indexed syscall rather than Linux `getdents` |
@@ -215,15 +220,33 @@ Known shell deviations:
 - no `case`
 - no subshell syntax
 - no true job control
-- `$` expansion currently happens before tokenization, so single quotes do not
-  fully suppress variable expansion
+- a redirection applies to a single command, not to a whole `if` or loop
 
 ## Terminal Model
 
-Makar does not have a POSIX `termios` layer. Programs use Makar-specific
-syscalls for terminal size, cursor position, drawing, raw keyboard mode, and
-caret style. Virtual terminals and app tabs are managed through Makar VT
-extensions and `makmux`.
+`proc/pty.c` provides Linux-style terminals:
+
+- `tcgetattr`/`tcsetattr` on the consoles and on ptys: line and raw mode, echo,
+  `VMIN`/`VTIME`, erase, kill-line, erase-word, end-of-file and signal characters
+- up to 16 ptys through `/dev/ptmx` and `/dev/pts/N`, so `openpty` and
+  `forkpty` work; `/dev/tty` is the caller's own terminal
+- window sizes, with `SIGWINCH` when a pty's size changes
+- a controlling session and foreground process group per pty: Ctrl-C goes to the
+  group, closing the master sends `SIGHUP` to the session
+
+Differences from Linux:
+
+- typed characters are echoed when a program reads them, not as they arrive
+- Ctrl-S/Ctrl-Q don't pause output, and Ctrl-Z sends `SIGTSTP` but nothing stops
+- background jobs may read the terminal
+- on a text console, Ctrl-C goes to the program that has the keyboard, not to
+  a process group
+
+A program's special keys arrive as escape sequences (`ESC [ A`). Makar's own
+programs use `SYS_GETKEY`, which returns one `KEY_*` value per key on any
+terminal and ignores its mode. The cell calls (`SYS_PUTCH_AT` and friends) are
+turned into escape sequences on a pty. Virtual terminals and app tabs are
+managed through Makar VT extensions and `makmux`.
 
 The `tty` command prints Linux-shaped names:
 
@@ -240,7 +263,7 @@ When porting a small C program:
 3. Avoid file-backed mmap and `mprotect`.
 4. Use `/tmp` for scratch writes during live boots.
 5. Expect all local time to be UTC.
-6. Avoid termios; use Makar terminal syscalls or simple stdio.
+6. Expect a VT100-like terminal; there is no terminfo database.
 7. Prefer `/apps/sh.elf` if the program shells out through `system`.
 8. Check both return values and `errno`; errno coverage is improving but not
    universal.

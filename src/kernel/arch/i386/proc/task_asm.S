@@ -80,8 +80,7 @@ fork_child_iret:
     movw %ax, %ds
     movw %ax, %es
     movw %ax, %fs
-    movw %ax, %gs
-
+                                 /* %gs: schedule() set it (TLS) */
     popa                         /* restores edi..eax (child sees eax=0) */
     addl $8, %esp                /* skip err_code + int_no */
     iret                         /* eip, cs, eflags, useresp, ss → ring 3 */

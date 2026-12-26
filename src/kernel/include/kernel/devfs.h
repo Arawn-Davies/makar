@@ -25,6 +25,8 @@
 
 #include <kernel/fat32.h>   /* fat32_complete_cb_t */
 
+struct fd_entry;
+
 #define DEVFS_MOUNT      "/dev"
 #define DEVFS_MOUNT_LEN  4
 
@@ -41,6 +43,13 @@ int devfs_lookup(const char *path);
 
 /* Total addressable byte size of node `idx` (0 if idx is invalid). */
 uint32_t devfs_node_size(int idx);
+
+/* 1 for the character devices (null, zero, random, urandom), else 0. */
+int devfs_node_is_char(int idx);
+
+/* If node `idx` is a terminal (tty, ptmx, pts/N) or a sound device, open it into
+ * `e`: 0 or a negative errno.  1 if it is some other device.  `ctty`: see pty.h. */
+int devfs_open_stream(int idx, struct fd_entry *e, int ctty);
 
 /* 1 if node `idx` is read-only (e.g. CD-ROM), else 0. */
 int devfs_node_readonly(int idx);

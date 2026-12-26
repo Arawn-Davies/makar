@@ -538,9 +538,11 @@ int main(int argc, char **argv)
 
     g_fd = sys_open(g_dev, O_RDWR);
     if (g_fd < 0) {
-        const char *m = "cfdisk: cannot open device\n";
-        sys_write(2, m, ustrlen(m));
-        sys_exit(1);
+        const char *part[] = { "cfdisk: can't open ", g_dev,
+                               ". Is there a hard disk in this machine?\n" };
+        for (int i = 0; i < 3; i++)
+            sys_write(2, part[i], ustrlen(part[i]));
+        return 1;
     }
     long r = sys_read(g_fd, mbr, SECTOR_SIZE);
     if (r != (long)SECTOR_SIZE) {

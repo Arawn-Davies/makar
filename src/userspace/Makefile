@@ -25,17 +25,18 @@ DGM_DIR=doomgeneric-makar
 DOOM_DIR=../../vendor/doomgeneric/doomgeneric
 DOOM_PLATFORMS=allegro emscripten linuxvt sdl soso sosox win xlib
 DOOM_EXCL=$(addprefix $(DOOM_DIR)/doomgeneric_,$(addsuffix .c,$(DOOM_PLATFORMS)))
-# Sound/music backends: FEATURE_SOUND is off, so drop them (no stub needed).
+# Sound comes from doomgeneric-makar/, not from these.
 DOOM_EXCL_SND=$(addprefix $(DOOM_DIR)/,i_allegrosound.c i_allegromusic.c i_sdlsound.c i_sdlmusic.c)
 DOOM_SRC=$(filter-out $(DOOM_EXCL) $(DOOM_EXCL_SND),$(wildcard $(DOOM_DIR)/*.c))
 DOOM_OBJ=$(DOOM_SRC:.c=.o)
-DOOM_CFLAGS=$(CFLAGS) -I$(DOOM_DIR) -include stddef.h -Wno-unused \
-            -Wno-sign-compare -Wno-implicit-fallthrough -Wno-format -DNORMALUNIX
+DOOM_CFLAGS=$(CFLAGS) -I$(DOOM_DIR) -I$(DGM_DIR) -include stddef.h -Wno-unused \
+            -Wno-sign-compare -Wno-implicit-fallthrough -Wno-format -DNORMALUNIX -DFEATURE_SOUND
+DGM_OBJ=$(addprefix $(DGM_DIR)/,doomgeneric_makar.o i_makarsound.o fm_music.o)
 
 DESTDIR?=
 ISODIR?=$(CURDIR)/../../isodir
 
-PROGS=hello.elf help.elf calc.elf vix.elf diskinfo.elf lspci.elf maknetcfg.elf kbtester.elf mouseprobe.elf about.elf makbox.elf makmux.elf statusbar.elf sigtest.elf ringtest.elf maktop.elf clock.elf lines.elf forktest.elf execvetest.elf fdisk.elf cfdisk.elf basic.elf filetest.elf alloctest.elf sh.elf ar.elf microhash.elf sha256.elf md5.elf wget.elf linx.elf tar.elf ktest_uspace.elf gui.elf doom.elf files.elf mxterm.elf mxedit.elf mxfiles.elf mxtasks.elf mxabout.elf mxclock.elf mxcalc.elf mxnet.elf mxdisk.elf mximg.elf mxinstall.elf mxdisplay.elf mxsettings.elf mxdoom.elf mxweb.elf
+PROGS=hello.elf help.elf play.elf calc.elf vix.elf diskinfo.elf lspci.elf maknetcfg.elf kbtester.elf mouseprobe.elf about.elf makbox.elf makmux.elf statusbar.elf sigtest.elf ringtest.elf linuxtest.elf maktop.elf clock.elf lines.elf forktest.elf execvetest.elf fdisk.elf cfdisk.elf basic.elf filetest.elf alloctest.elf sh.elf ar.elf microhash.elf sha256.elf md5.elf wget.elf linx.elf tar.elf ktest_uspace.elf gui.elf doom.elf files.elf mxterm.elf mxedit.elf mxfiles.elf mxtasks.elf mxabout.elf mxclock.elf mxcalc.elf mxnet.elf mxdisk.elf mximg.elf mxinstall.elf mxdisplay.elf mxsettings.elf mxdoom.elf mxweb.elf
 
 # libc.a -- single archive of the userspace shim (malloc + FILE* stdio +
 # setjmp/longjmp + string/memory helpers).  Shipped under /usr/lib on the
@@ -84,6 +85,9 @@ tls.o: tls.c
 
 all: $(PROGS) libc.a
 
+play.elf: crt0.o play.o string.o
+	$(LD) $(LDFLAGS) -o $@ $^
+
 hello.elf: crt0.o hello.o
 	$(LD) $(LDFLAGS) -o $@ $^
 
@@ -123,17 +127,21 @@ ktest_uspace.elf: crt0.o ktest_uspace.o
 vix.elf: crt0.o vix.o
 	$(LD) $(LDFLAGS) -o $@ $^
 
-gui.elf: crt0.o wm.o gui_gfx.o gui_ui.o gui_browser.o img_bmp.o img_png.o img_ico.o mxrc.o makx.o
+gui.elf: crt0.o wm.o gui_gfx.o gui_ui.o gui_mixer.o gui_browser.o img_bmp.o img_png.o img_ico.o mxrc.o makx.o
 	$(LD) $(LDFLAGS) -o $@ $^
 
 # makx clients: each links the gui_gfx/gui_ui/gui_browser helpers it uses plus
 # the makx client library (makx.o).  Applications are independent processes that
 # talk to gui.elf (the display server) over IPC + a shared surface; see makx.h.
-mxterm.elf: crt0.o mxterm.o vt100.o gui_gfx.o gui_ui.o makx.o
+mxterm.elf: crt0.o mxterm.o vt100.o gui_glyph.o gui_gfx.o gui_ui.o makx.o
 	$(LD) $(LDFLAGS) -o $@ $^
 
 mxfiles.elf: crt0.o mxfiles.o gui_gfx.o gui_ui.o gui_browser.o makx.o
 	$(LD) $(LDFLAGS) -o $@ $^
+
+# Everything on the desktop is drawn by this; the debug build's -O0 would show.
+# Not every program that uses it has a memcpy for GCC to turn loops into.
+gui_gfx.o: CFLAGS += -O2 -fno-tree-loop-distribute-patterns
 
 mxedit.elf: crt0.o mxedit.o gui_gfx.o gui_ui.o gui_browser.o makx.o libc.a
 	$(LD) $(LDFLAGS) -o $@ $^
@@ -141,7 +149,7 @@ mxedit.elf: crt0.o mxedit.o gui_gfx.o gui_ui.o gui_browser.o makx.o libc.a
 mxtasks.elf: crt0.o mxtasks.o gui_gfx.o gui_ui.o makx.o
 	$(LD) $(LDFLAGS) -o $@ $^
 
-mxabout.elf: crt0.o mxabout.o gui_gfx.o makx.o
+mxabout.elf: crt0.o mxabout.o gui_gfx.o gui_ui.o makx.o
 	$(LD) $(LDFLAGS) -o $@ $^
 
 mxclock.elf: crt0.o mxclock.o gui_gfx.o gui_ui.o makx.o
@@ -162,7 +170,7 @@ mxinstall.elf: crt0.o mxinstall.o gui_gfx.o gui_ui.o makx.o
 mxdisplay.elf: crt0.o mxdisplay.o gui_gfx.o gui_ui.o makx.o
 	$(LD) $(LDFLAGS) -o $@ $^
 
-mxsettings.elf: crt0.o mxsettings.o gui_gfx.o gui_ui.o gui_browser.o mxrc.o makx.o libc.a
+mxsettings.elf: crt0.o mxsettings.o gui_gfx.o gui_ui.o gui_mixer.o gui_browser.o mxrc.o makx.o libc.a
 	$(LD) $(LDFLAGS) -o $@ $^
 
 mximg.elf: crt0.o mximg.o gui_gfx.o gui_ui.o gui_browser.o img_bmp.o img_png.o img_jpg.o mxrc.o makx.o
@@ -182,15 +190,18 @@ $(DOOM_DIR)/%.o: $(DOOM_DIR)/%.c
 	$(CC) $(DOOM_CFLAGS) -c -o $@ $<
 
 # Makar platform backend (its own folder; see doomgeneric-makar/README.md).
-$(DGM_DIR)/doomgeneric_makar.o: $(DGM_DIR)/doomgeneric_makar.c
+$(DGM_DIR)/%.o: $(DGM_DIR)/%.c
 	$(CC) $(DOOM_CFLAGS) -c -o $@ $<
+
+# A game; the debug build's -O0 would show.
+$(DOOM_OBJ) $(DGM_OBJ): DOOM_CFLAGS += -O2
 
 # Link via the gcc driver so -lgcc (64-bit math helpers) resolves.  makx.o adds
 # the (dormant unless `-makx` is passed) windowed makx-client backend; Doom's
 # fullscreen text-mode path is unchanged.  No gui_gfx: the backend uses only the
 # gfx_surface *type* from makx.h, not any drawing code.
-doom.elf: crt0.o $(DGM_DIR)/doomgeneric_makar.o $(DOOM_OBJ) makx.o libc.a
-	$(CC) $(LDFLAGS) -o $@ crt0.o $(DGM_DIR)/doomgeneric_makar.o $(DOOM_OBJ) makx.o libc.a -lgcc
+doom.elf: crt0.o $(DGM_OBJ) $(DOOM_OBJ) makx.o libc.a
+	$(CC) $(LDFLAGS) -o $@ crt0.o $(DGM_OBJ) $(DOOM_OBJ) makx.o libc.a -lgcc
 
 ls.elf: crt0.o ls.o
 	$(LD) $(LDFLAGS) -o $@ $^
@@ -223,6 +234,9 @@ about.elf: crt0.o about.o
 	$(LD) $(LDFLAGS) -o $@ $^
 
 ringtest.elf: crt0.o ringtest.o
+	$(LD) $(LDFLAGS) -o $@ $^
+
+linuxtest.elf: crt0.o linuxtest.o
 	$(LD) $(LDFLAGS) -o $@ $^
 
 sigtest.elf: crt0.o sigtest.o
@@ -293,6 +307,9 @@ install: all
 # so the ISO doesn't carry two ~29 MiB copies on an incremental rebuild.
 	rm -f $(ISODIR)/apps/*.wad $(ISODIR)/apps/*.WAD
 	cp $(PROGS) $(ISODIR)/apps/
+# system(), popen() and an SSH login all run /bin/sh.
+	mkdir -p $(ISODIR)/bin
+	cp sh.elf $(ISODIR)/bin/sh
 	cp demo.sh incore.sh rebuild-kernel.sh kend.S getwad.sh $(ISODIR)/apps/
 	cp *.bas $(ISODIR)/apps/
 # DOOM IWADs live on the XFCE-style asset path /usr/share/games/doom so DOOM
@@ -313,7 +330,7 @@ install: all
 # so a tcc-compiled program's <syscall.h> -> <makar_{syscalls,signals,keys}.h>
 # resolves in-OS (the kernel rebuild already gets them via /usr/include/kernel-build).
 	cp ../kernel/include/makar_syscalls.h ../kernel/include/makar_signals.h \
-	   ../kernel/include/makar_keys.h ../kernel/include/makar_abi.h $(ISODIR)/usr/include/
+	   ../kernel/include/makar_keys.h ../kernel/include/makar_abi.h ../kernel/include/makar_sound.h $(ISODIR)/usr/include/
 	cp hello-tcc.c $(ISODIR)/usr/share/examples/
 # Desktop icon artwork on the XFCE-style path /usr/share/icons/makar (loaded by
 # the window manager; copied to the installed system with the rest of /usr).

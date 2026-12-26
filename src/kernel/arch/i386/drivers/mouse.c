@@ -36,6 +36,7 @@ static volatile uint32_t s_tail = 0;   /* consumer */
 /* Packet assembler state. */
 static uint8_t  s_pkt[3];
 static int      s_idx = 0;
+static int      s_present;
 static int      s_ready = 0;   /* gate: ignore bytes until init completes */
 
 /* ---- diagnostics (snapshot via /dev/mouse, mouse_render_stats) -----------
@@ -68,11 +69,13 @@ static void ps2_wait_output(void)  /* wait until a byte is readable (OBF set) */
 }
 
 /* Write one byte to the mouse (0xD4 prefix), then read+discard its ACK. */
-static void mouse_cmd(uint8_t b)
+/* Returns the answer: 0xFA from a mouse, something else without one. */
+static uint8_t mouse_cmd(uint8_t b)
 {
     ps2_wait_input(); outb(PS2_CMD, 0xD4);
     ps2_wait_input(); outb(PS2_DATA, b);
-    ps2_wait_output(); (void)inb(PS2_DATA);   /* 0xFA ACK */
+    ps2_wait_output();
+    return inb(PS2_DATA);
 }
 
 /* ---- device-independent event sink -------------------------------------- */
@@ -220,6 +223,8 @@ static void mouse_irq_handler(registers_t *regs)
     i8042_service();
 }
 
+int mouse_present(void) { return s_present; }
+
 void mouse_init(void)
 {
     /* Enable the aux device. */
@@ -237,7 +242,7 @@ void mouse_init(void)
     /* Defaults + enable data reporting.  ACKs drained synchronously while the
      * handler is not yet registered, so 0xFA never enters the packet stream. */
     mouse_cmd(0xF6);   /* set defaults */
-    mouse_cmd(0xF4);   /* enable reporting */
+    s_present = mouse_cmd(0xF4) == 0xFA;   /* enable reporting */
 
     /* Drain anything left in OBF before we go live. */
     for (int i = 0; i < 16; i++) {

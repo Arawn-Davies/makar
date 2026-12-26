@@ -6,11 +6,14 @@
 #include <kernel/mouse.h>
 #include <kernel/ide.h>
 #include <kernel/partition.h>
+#include <kernel/pty.h>
+#include <kernel/sound.h>
+#include <kernel/random.h>
 #include <kernel/tty.h>
 #include <kernel/vtty.h>
 #include <string.h>
 
-#define DEVFS_MAX_NODES   32
+#define DEVFS_MAX_NODES   56
 #define ATA_SECTOR        512u
 #define ATAPI_SECTOR      2048u
 
@@ -21,6 +24,13 @@ typedef enum {
     DEV_TTY,        /* virtual terminal (/dev/ttyN -> vtty slot) */
     DEV_MOUSE,      /* /dev/mouse -- text snapshot of pointer input state */
     DEV_NULL,       /* /dev/null -- discards writes, reads as EOF */
+    DEV_ZERO,       /* /dev/zero -- discards writes, reads as zeros */
+    DEV_RANDOM,     /* /dev/random, /dev/urandom -- writes add entropy */
+    DEV_CTTY,       /* /dev/tty -- whichever terminal the caller is on */
+    DEV_PTMX,       /* /dev/ptmx -- each open makes a new pty */
+    DEV_PTS,        /* /dev/pts/N -- that pty's other end, while it exists */
+    DEV_DSP,        /* /dev/dsp -- each open is a stream to the sound card */
+    DEV_MIXER,      /* /dev/mixer -- its volume */
 } dev_kind_t;
 
 #define MOUSE_SNAP_CAP  256u   /* /dev/mouse snapshot upper bound */
@@ -130,6 +140,46 @@ void devfs_init(void)
      * EOF.  Lets apps redirect unwanted output (e.g. a fullscreen game silencing
      * its init chatter so it can't repaint text over the framebuffer). */
     add_node("null", 0, DEV_NULL, 0, 0, 0);
+    add_node("zero", 0, DEV_ZERO, 0, 0, 0);
+
+    /* The same source: it is seeded at boot, so neither ever needs to block. */
+    add_node("random",  0, DEV_RANDOM, 0, 0, 0);
+    add_node("urandom", 0, DEV_RANDOM, 0, 0, 0);
+
+    if (sound_card()) {
+        add_node("dsp",   0, DEV_DSP, 0, 0, 0);
+        add_node("mixer", 0, DEV_MIXER, 0, 0, 0);
+    }
+
+    add_node("tty",  0, DEV_CTTY, 0, 0, 0);
+    add_node("ptmx", 0, DEV_PTMX, 0, 0, 0);
+    for (int i = 0; i < PTY_MAX; i++) {
+        char nm[16] = "pts/";
+        int o = 4;
+        if (i >= 10) nm[o++] = (char)('0' + i / 10);
+        nm[o++] = (char)('0' + i % 10);
+        nm[o] = '\0';
+        add_node(nm, (uint8_t)i, DEV_PTS, 0, 0, 0);
+    }
+}
+
+/* Nodes for ptys that aren't open don't exist as far as anyone can tell. */
+static int node_visible(const dev_node_t *n)
+{
+    return n->kind != DEV_PTS || pty_exists(n->drive);
+}
+
+int devfs_open_stream(int idx, fd_entry_t *e, int ctty)
+{
+    if (idx < 0 || idx >= s_count) return 1;
+    switch (s_nodes[idx].kind) {
+    case DEV_CTTY: return tty_open_current(e);
+    case DEV_PTMX: return pty_open_master(e);
+    case DEV_PTS:  return pty_open_slave(e, s_nodes[idx].drive, ctty);
+    case DEV_DSP:   return sound_open(e, 0);
+    case DEV_MIXER: return sound_open(e, 1);
+    default:       return 1;
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -147,7 +197,8 @@ int devfs_lookup(const char *path)
     const char *name = rel_name(path);
     if (!name) return -1;
     for (int i = 0; i < s_count; i++) {
-        if (strcmp(name, s_nodes[i].name) == 0) return i;
+        if (strcmp(name, s_nodes[i].name) == 0)
+            return node_visible(&s_nodes[i]) ? i : -1;
     }
     return -1;
 }
@@ -164,6 +215,11 @@ uint32_t devfs_node_size(int idx)
     return s_nodes[idx].sectors * node_sector_size(&s_nodes[idx]);
 }
 
+int devfs_node_is_char(int idx)
+{
+    return idx >= 0 && idx < s_count && s_nodes[idx].kind >= DEV_NULL;
+}
+
 int devfs_node_readonly(int idx)
 {
     if (idx < 0 || idx >= s_count) return 1;
@@ -175,7 +231,7 @@ int devfs_node_location(int idx, uint8_t *out_drive, uint32_t *out_base_lba)
     if (idx < 0 || idx >= s_count) return -1;
     if (s_nodes[idx].kind == DEV_TTY)   return -1;   /* not a block device */
     if (s_nodes[idx].kind == DEV_MOUSE) return -1;   /* not a block device */
-    if (s_nodes[idx].kind == DEV_NULL)  return -1;   /* not a block device */
+    if (s_nodes[idx].kind >= DEV_NULL)  return -1;   /* null, zero, random */
     if (out_drive)    *out_drive    = s_nodes[idx].drive;
     if (out_base_lba) *out_base_lba = s_nodes[idx].base_lba;
     return 0;
@@ -201,7 +257,9 @@ long devfs_pread(int idx, void *buf, uint32_t len, uint32_t off)
     if (idx < 0 || idx >= s_count || !buf) return -1;
     dev_node_t *n = &s_nodes[idx];
     if (n->kind == DEV_TTY) return 0;       /* VT sink: nothing to read back */
-    if (n->kind == DEV_NULL) return 0;      /* EOF */
+    if (n->kind == DEV_NULL || n->kind >= DEV_CTTY) return 0;   /* EOF */
+    if (n->kind == DEV_ZERO) { memset(buf, 0, len); return (long)len; }
+    if (n->kind == DEV_RANDOM) { random_bytes(buf, len); return (long)len; }
     if (n->kind == DEV_MOUSE) {             /* render the live input snapshot */
         char snap[MOUSE_SNAP_CAP];
         int  slen = mouse_render_stats(snap, (int)sizeof snap);
@@ -242,8 +300,12 @@ long devfs_pwrite(int idx, const void *buf, uint32_t len, uint32_t off)
     dev_node_t *n = &s_nodes[idx];
     if (n->kind == DEV_TTY)                 /* route bytes to the VT grid */
         return vtty_write((int)n->drive, (const char *)buf, len);
-    if (n->kind == DEV_NULL) return (long)len;   /* discard */
-    if (n->readonly) return -1;
+    if (n->kind == DEV_NULL || n->kind == DEV_ZERO) return (long)len;   /* discard */
+    if (n->kind == DEV_RANDOM) {
+        for (uint32_t i = 0; i < len; i++) random_stir(((const uint8_t *)buf)[i]);
+        return (long)len;
+    }
+    if (n->readonly || n->kind >= DEV_CTTY) return -1;
 
     uint32_t ssz   = node_sector_size(n);
     uint32_t total = n->sectors * ssz;
@@ -283,6 +345,7 @@ int devfs_ls(const char *path)
 
     if (path[1] == '\0') {
         for (int i = 0; i < s_count; i++) {
+            if (!node_visible(&s_nodes[i])) continue;
             t_writestring(s_nodes[i].name);
             t_writestring("\n");
         }
@@ -308,7 +371,8 @@ int devfs_complete(const char *dir, const char *prefix,
     if (!cb) return -1;
     size_t plen = prefix ? strlen(prefix) : 0;
     for (int i = 0; i < s_count; i++) {
-        if (plen == 0 || strncmp(s_nodes[i].name, prefix, plen) == 0)
+        if (node_visible(&s_nodes[i]) &&
+            (plen == 0 || strncmp(s_nodes[i].name, prefix, plen) == 0))
             cb(s_nodes[i].name, 0, ctx);
     }
     return 0;

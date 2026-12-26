@@ -31,6 +31,18 @@ void cad_menu(void);
 /* Returns 1 if `username` has an entry in /etc/shadow, else 0. */
 int shadow_user_exists (const char *username);
 
+/* Copy the shadow file `file` to `out` with `username`'s line replaced by `entry`,
+ * or `entry` added at the end.  Everybody else keeps their place, and with it
+ * their uid.  Returns the length, or 0 if it doesn't fit. */
+size_t shadow_put_entry(const char *file, const char *username, const char *entry,
+                        char *out, size_t outsz);
+
+/* The name of the `index`th user in /etc/shadow, not counting root.  Returns 0
+ * if there are fewer.  A user's place in the file is what gives them their uid
+ * (see cred.h). */
+#define SHADOW_NAME_MAX 32
+int shadow_user_at(int index, char name[SHADOW_NAME_MAX + 1]);
+
 /* login.c: full-screen login prompt; returns when user is authenticated. */
 void login_screen(void);
 

@@ -1,111 +1,78 @@
-# Makar hosted toolchain
+# Makar toolchain
 
-A **host-side cross toolchain** that targets Makar: `gcc` + `musl` + `binutils`
-built as `i686-linux-musl-*`, producing **static musl i386 ELFs**. This is the
-"hosted toolchain" — a real libc (musl) and a real C compiler (GCC), as opposed
-to the freestanding `i686-elf-gcc` used for the kernel and the minimal
-`libc.a` shim used for the in-tree ring-3 apps.
+`i686-makar-gcc` is a cross compiler for Makar programs: GCC 14.2.0, binutils
+2.44 and the musl 1.2.6 C library. It runs on a Linux x86-64 host and produces
+i386 programs that use Makar's Linux-compatible system calls.
 
-This is **separate** from the kernel build. Nothing here is required to build or
-boot Makar; it's the path toward compiling ordinary hosted C programs (and
-eventually porting `dash`, `coreutils`, etc.) for Makar.
+It is separate from the kernel build. The kernel uses `i686-elf-gcc`, and the
+programs in `src/userspace/` use the small in-tree `libc.a`; neither needs
+anything from this directory. Inside Makar the compiler is TCC
+([`docs/tcc.md`](../docs/tcc.md)).
 
-## Why not GCC running *on* Makar?
-
-Self-hosting GCC in-OS needs `mmap`, `fork`, ~100 Linux syscalls, and real RAM.
-That's out of reach near-term. The in-OS self-host story stays **TCC** (`tcc.elf`),
-which already rebuilds our apps and the kernel. This folder is about a **cross**
-toolchain on the dev machine.
-
-## What this produces
-
-```
-toolchain/install/bin/i686-linux-musl-gcc      # the cross compiler
-toolchain/install/bin/i686-linux-musl-{ld,as,ar,...}
-toolchain/install/i686-linux-musl/             # sysroot: musl libc + headers
-```
-
-`i686-linux-musl-gcc -static -march=i686 hello.c -o hello` emits a static
-i386 ELF linked against musl, using the Linux i386 `int 0x80` ABI.
-
-**Cross-platform invocation:** the installed compiler is a Linux x86-64 binary,
-so on macOS/Windows run it through the container with the wrapper:
+## Build it
 
 ```sh
-./toolchain/cc.sh -static -march=i686 hello.c -o hello   # mounts $PWD at /src
+./toolchain/build-musl-cross.sh
 ```
 
-Verified: GCC 9.4.0 builds a `#include <stdio.h>` printf hello into a
-statically-linked Intel 80386 ELF.
+This takes 10 to 60 minutes or more, depending on memory: it runs one job per
+1.5 GB unless you set `JOBS`. It builds a small Docker image and runs
+[musl-cross-make](https://github.com/richfelker/musl-cross-make) inside it, or
+uses the host's `gcc`, `make`, `wget` and `git` when there is no Docker. All
+versions are pinned in the script. The result is in `toolchain/install/`, which
+git ignores:
 
-## Build
+| Path | What |
+|---|---|
+| `install/bin/i686-makar-{gcc,ld,as,ar,...}` | the tools (links to `i686-makar-linux-musl-*`) |
+| `install/i686-makar-linux-musl/` | musl's headers and libraries |
+| `install/i686-makar-linux-musl/include/makar/` | Makar's own call numbers and structures (`makar_*.h`) |
+
+## Use it
 
 ```sh
-./toolchain/build-musl-cross.sh        # ~30-60 min; clones musl-cross-make, builds, installs
+toolchain/cc.sh -O2 -static hello.c -o hello.elf        # one self-contained file
+toolchain/cc.sh -O2 -fPIE -pie hello.c -o hello.elf     # uses /lib/libc.so
 ```
 
-**Docker-first** (cross-platform, same strategy as `run.sh`): the script builds
-a small `makar-toolchain:local` image (`toolchain/Dockerfile` — Debian + build
-deps) and runs musl-cross-make inside it, writing the toolchain to the mounted
-`toolchain/install/`. If `/.dockerenv` is already present it builds directly; if
-Docker is absent it falls back to host `gcc`/`make`/`git`. musl-cross-make builds
-its own `gmp`/`mpfr`/`mpc`, so no host math-lib dev packages are needed.
+`cc.sh` runs the compiler directly on Linux and through Docker elsewhere. On
+Linux you can also put `toolchain/install/bin` on `PATH` and call
+`i686-makar-gcc` yourself. To port a package, use
+`./configure --host=i686-makar-linux-musl CC=i686-makar-gcc`.
 
-## The gap: making Makar *run* musl binaries
+Copy the program to `/apps` (`isodir/apps` before the ISO is packaged) and run
+it by name.
 
-Building the toolchain is the easy half. A stock static-musl ELF will **not**
-start on Makar yet. Ordered by what musl touches at process start:
+## What makes it a Makar compiler
 
-1. **ELF auxv on the initial stack.** musl's `__init_libc` walks `argc, argv,
-   envp, auxv[]` laid out on the stack at `_start`. Makar's `elf_exec` sets up
-   `argc`/`argv` but **not** the `auxv` (`AT_PAGESZ`, `AT_PHDR/PHENT/PHNUM`,
-   `AT_RANDOM` (16 bytes — musl reads it for stack-guard/TLS canary), `AT_NULL`).
-   → extend the ELF loader's stack setup.
-2. **TLS / thread pointer.** musl sets up TLS very early via
-   `SYS_set_thread_area(243)` (i386 `set_thread_area` / `struct user_desc`),
-   which installs a GDT entry and loads `%gs`. Makar has no TLS today.
-   → add `set_thread_area`: allocate a GDT slot, point `%gs` base at musl's TLS
-     block. (i386 musl reads the thread pointer through `%gs:0`.)
-3. **`mmap(MAP_ANONYMOUS)`.** musl's malloc (mallocng/oldmalloc) gets memory via
-   `mmap`, not `brk`. Makar's `mmap` is a stub returning `MAP_FAILED`.
-   → implement anonymous `mmap`/`munmap` (map fresh frames into the task PD;
-     a simple bump-or-freelist region above the heap is enough to start).
-4. **A handful of startup syscalls** musl calls and currently aborts without:
-   `set_tid_address(258)`, `rt_sigprocmask(175)`, `ioctl(54)` (for `isatty`),
-   `writev(146)`, `readv(145)`, `nanosleep(162)`, `clock_gettime(265)` (have).
-   → stub/implement; several can be thin shims over existing handlers.
-5. **`%f` / `strtod` / `<math.h>` → x87.** A real libc does floating point.
-   Makar must `fninit` the FPU and save/restore x87 state across context
-   switches. See `docs/` and the kernel `fpu_init()` work (in progress).
+The target name is `i686-makar-linux-musl`. The `linux-musl` part is there on
+purpose: Makar follows the Linux i386 system call ABI, so packages' `configure`
+scripts and GCC's own configuration already know how to build for it.
+`patches/gcc-14.2.0/9000-makar.diff` changes two things:
 
-Recommended order: **x87 init → ELF auxv → mmap(anon) → set_thread_area → the
-syscall stubs → first `hello` runs.** Each is independently testable.
+- it defines `__makar__`, for code that needs to tell Makar from Linux;
+- it links fixed-address programs at `0x40000000`. Linux's `0x08048000` is
+  inside the kernel's low memory window, and `elf_exec` refuses it.
 
-## Full self-hosting (musl + a real toolchain *on* Makar)
+C only: there is no C++, LTO or OpenMP.
 
-Running cross-built musl binaries (above) is different from running the
-*toolchain* in-OS. The latter — porting musl as the system libc, then binutils,
-then GCC — is assessed in **[`self-hosting.md`](self-hosting.md)**: Tier 1 (musl
-libc) is bounded and high-value; GCC-on-Makar is a 64-bit/demand-paged
-long-horizon project. TCC stays the practical in-OS compiler.
+## Tests
 
-## Lighter alternative: newlib
+`build-musl-demos.sh` compiles `test/hello.c` and `test/posix.c`, each static and
+dynamic, and stages them with `libc.so`. `./run.sh` calls it when packaging an
+ISO; without the toolchain it does nothing. `shell-smoke.sh` runs the four
+programs as `musl-static`, `musl-dynamic`, `musl-posix` and
+`musl-posix-dynamic`, and reports SKIP if they are not on the ISO. CI does not
+build the toolchain, so there they are skipped.
 
-If musl's TLS/mmap startup cost is too steep to start with, **newlib** is the
-classic "retarget to a custom OS" libc: you implement ~17 syscall stubs
-(`_read`, `_write`, `_open`, `_close`, `_sbrk`, `_fstat`, `_exit`, ...) that map
-almost 1:1 onto Makar's existing syscalls — **no TLS, no mmap** needed for
-static linking. It reaches a working hosted libc with far less kernel work, at
-the cost of being older/less clean than musl. Kept as the fallback if the musl
-bring-up stalls.
+`posix.c` covers files, directories, signals, processes, `posix_spawn`, `popen`,
+`poll`, time, random numbers and floating point. Add a check there when a
+port turns up a missing call. [`docs/posix.md`](../docs/posix.md) lists known gaps;
+the largest is threads.
 
-## Status
+`build-ssh.sh` builds Dropbear, which is a good example of porting a package:
+an out-of-tree `configure` and `make`.
 
-- [x] toolchain built (`build-musl-cross.sh`) — `i686-linux-musl-gcc` 9.4.0; static i386 musl ELFs verified
-- [x] x87 `fpu_init()` + **per-task `fxsave`/`fxrstor` on context switch** (FPU armed at boot, state survives switches — `test_fpu` ktest, 671 passed)
-- [x] ELF loader emits auxv (`AT_PAGESZ`/`AT_RANDOM`/`AT_NULL`; iso test green, no regression)
-- [x] `mmap(MAP_ANONYMOUS)` + `munmap` (`SYS_MMAP2`/`SYS_MUNMAP`; anon-only bump window, validated by alloctest #19)
-- [x] startup syscall stubs: `exit_group`/`set_tid_address`/`rt_sigprocmask`/`ioctl`
-- [ ] **`writev`** (`SYS_WRITEV 146`) — musl's printf output path; needs the write body extracted into a shared helper
-- [ ] **`set_thread_area` + `%gs` TLS** — the long pole: GDT TLS slot, per-task base, `%gs` preserved across `int 0x80`/`iret`. musl can't reach `main` without it.
-- [ ] first static-musl `hello` runs on Makar
+## Compiling on Makar with GCC
+
+See [`self-hosting.md`](self-hosting.md).

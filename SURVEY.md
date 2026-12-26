@@ -139,11 +139,18 @@ All apps in `/Users/arawn/Makar/src/userspace/` compile to `.elf` files and are 
 - Exit: hold ESC for 4 s, or Ctrl+C (shell observes sigint and force-kills the child)
 - Used by the keyboard-rewrite verification work (PR #124, slice 5b)
 
+### **play.elf** (play.c)
+
+- `play file.wav...` plays WAV files (8/16-bit, mono/stereo); `play -t` a test tone; `play -v [0-100]` shows or sets the volume
+
 ### **wget.elf** (wget.c)
 - Ring-3 HTTP downloader; thin wrapper over the `SYS_WGET` syscall (255)
 - `wget <http://host[:port]/path> [outfile]`; outfile defaults to `/tmp/<basename>`
 - Plain HTTP only (no TLS). Also available as an in-kernel shell builtin (`shell_cmd_net.c`)
 - Pairs with the `unzip` shell command (`fs/unzip.c` + `fs/inflate.c`) to fetch + extract archives
+
+### **ssh.elf**, **scp.elf**, **sshd.elf**, **sshkey.elf** (vendor/dropbear)
+- Dropbear's SSH client, `scp`, server and key generator, hosted programs built with `i686-makar-gcc`; only on ISOs built with that toolchain. See `docs/networking.md`
 
 ### **linx.elf** (linx.c) — text-mode web browser
 - Full-screen links/w3m-style terminal browser (cell API): fetches HTTP/HTTPS via `web_fetch` (userspace `web.c`/`tls.c`), reflows HTML into a scrollable page with a top menu bar, a navigable highlighted **focus ring** (links **and** `<input>` form fields, walked by Tab/↑/↓/`n`/`p`), and a status line
@@ -165,7 +172,7 @@ All apps in `/Users/arawn/Makar/src/userspace/` compile to `.elf` files and are 
 - **mximg** (mximg.c) — image viewer (BMP + GIF + PNG + baseline JPEG); Open dialog / path arg / **Gallery** thumbnail grid of ~/Pictures + bundled images; "Set Wallpaper".
 - **mxdisplay** (mxdisplay.c) — display-settings panel: change resolution with a confirm/auto-revert countdown.
 - **mxsettings** (mxsettings.c) — centralised Settings app (macOS-style sidebar + content pane): Appearance (wallpaper), Display (resolution), Status Bar (tray-widget toggles, live via `MX_RELOAD_PREFS`), Network (DHCP + static IP/DNS via `SYS_NET_CONFIG`), Date & Time (display + set via `SYS_SETTIME`), Autostart (`~/.mxrc Autostart=`). Reimplements each panel inline; see `docs/gui.md`.
-- **mxabout** (mxabout.c) — graphical About panel (platform/CPU/GPU/NIC/memory); `about.elf` is its text-console counterpart, streaming `/proc/{uname,cpuinfo,meminfo}`.
+- **mxabout** (mxabout.c) — graphical About panel (platform, CPU, memory, GPU/NIC/sound drivers) with a Devices page that lists every device and its driver; `about.elf` is its text-console counterpart, streaming `/proc/{uname,cpuinfo,meminfo,hardware}`.
 - **mxinstall** (mxinstall.c) — graphical OS installer; drives the shared install engine via `SYS_INSTALL_EXEC` (see Installer section + `docs/gui.md`).
 - **mxdoom** (mxdoom.c) — Doom95-style launcher: pick IWAD / PWAD / skill / episode-map / monster options, forks `doom.elf` with the matching args.
 - **doom.elf** (doomgeneric_makar.c) — windowed makx client with `-makx`; unchanged fullscreen path without it.
@@ -188,25 +195,25 @@ All apps in `/Users/arawn/Makar/src/userspace/` compile to `.elf` files and are 
 - `sys_yield()` → `SYS_YIELD (158)`
 
 ### Terminal I/O
-- `sys_getkey()` → `SYS_GETKEY (200)` - raw keyboard; returns arrow sentinels 0x80–0x83
-- `sys_putch_at(cells, n)` → `SYS_PUTCH_AT (201)` - write n screen cells
-- `sys_set_cursor(col, row)` → `SYS_SET_CURSOR (202)`
-- `sys_tty_clear(clr)` → `SYS_TTY_CLEAR (203)` - fill with VGA colour
-- `sys_term_size()` → `SYS_TERM_SIZE (204)` - returns `(cols << 16) | rows`
+- `sys_getkey()` → `SYS_GETKEY (1200)` - raw keyboard; returns arrow sentinels 0x80–0x83
+- `sys_putch_at(cells, n)` → `SYS_PUTCH_AT (1201)` - write n screen cells
+- `sys_set_cursor(col, row)` → `SYS_SET_CURSOR (1202)`
+- `sys_tty_clear(clr)` → `SYS_TTY_CLEAR (1203)` - fill with VGA colour
+- `sys_term_size()` → `SYS_TERM_SIZE (1204)` - returns `(cols << 16) | rows`
 
 ### Filesystem & VFS
-- `sys_write_file(path, buf, len)` → `SYS_WRITE_FILE (205)` - create/overwrite file
-- `sys_ls_dir(path, buf, bufsz)` → `SYS_LS_DIR (206)` - enumerate directory
-- `sys_disk_info(buf, bufsz)` → `SYS_DISK_INFO (207)` - list drives
-- `sys_delete_file(path)` → `SYS_DELETE_FILE (208)`
-- `sys_rename_file(old, new)` → `SYS_RENAME_FILE (209)` (also handles directory rename)
-- `sys_delete_dir(path)` → `SYS_DELETE_DIR (210)` (errors if non-empty)
+- `sys_write_file(path, buf, len)` → `SYS_WRITE_FILE (1205)` - create/overwrite file
+- `sys_ls_dir(path, buf, bufsz)` → `SYS_LS_DIR (1206)` - enumerate directory
+- `sys_disk_info(buf, bufsz)` → `SYS_DISK_INFO (1207)` - list drives
+- `sys_delete_file(path)` → `SYS_DELETE_FILE (1208)`
+- `sys_rename_file(old, new)` → `SYS_RENAME_FILE (1209)` (also handles directory rename)
+- `sys_delete_dir(path)` → `SYS_DELETE_DIR (1210)` (errors if non-empty)
 
 ### Makar extensions (211–214)
-- `sys_write_serial(buf, len)` → `SYS_WRITE_SERIAL (211)` - COM1-only write; no framebuffer mirror. Used by `kbtester.elf`.
-- `sys_keyboard_raw(enable)` → `SYS_KEYBOARD_RAW (212)` - enable/disable raw keyboard mode (1 = raw bytes, no sentinel translation)
-- `sys_shell_clear()` → `SYS_SHELL_CLEAR (213)` - same as the shell's `clear` builtin
-- `sys_uptime()` → `SYS_UPTIME (214)` - returns the 250 Hz PIT tick counter
+- `sys_write_serial(buf, len)` → `SYS_WRITE_SERIAL (1211)` - COM1-only write; no framebuffer mirror. Used by `kbtester.elf`.
+- `sys_keyboard_raw(enable)` → `SYS_KEYBOARD_RAW (1212)` - enable/disable raw keyboard mode (1 = raw bytes, no sentinel translation)
+- `sys_shell_clear()` → `SYS_SHELL_CLEAR (1213)` - same as the shell's `clear` builtin
+- `sys_uptime()` → `SYS_UPTIME (1214)` - returns the 250 Hz PIT tick counter
 
 ## VFS API (`src/kernel/include/kernel/vfs.h`)
 

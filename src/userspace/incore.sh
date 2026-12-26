@@ -33,6 +33,10 @@ echo INCORE: RUN ringtest
 exec /apps/ringtest.elf
 if [ $? -eq 0 ]; then echo INCORE: PASS ringtest; else echo INCORE: FAIL ringtest; fail=1; fi
 
+echo INCORE: RUN linuxtest
+exec /apps/linuxtest.elf
+if [ $? -eq 0 ]; then echo INCORE: PASS linuxtest; else echo INCORE: FAIL linuxtest; fail=1; fi
+
 echo INCORE: RUN ringtest-div
 exec /apps/ringtest.elf div
 if [ $? -eq 8 ]; then echo INCORE: PASS ringtest-div; else echo INCORE: FAIL ringtest-div; fail=1; fi

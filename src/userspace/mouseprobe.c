@@ -26,10 +26,6 @@ int main(int argc, char **argv)
 {
     (void)argc; (void)argv;
 
-    /* Non-blocking stdin so 'q' quits without stalling the live refresh
-     * (Ctrl-C is delivered as SIGINT and terminates us the usual way). */
-    sys_fcntl(0, F_SETFL, O_NONBLOCK);
-
     put_s("\033[2J");                       /* clear once up front */
 
     for (;;) {
@@ -49,11 +45,10 @@ int main(int argc, char **argv)
         put_s("\033[0J");                   /* wipe any stale trailing text */
 
         /* Poll for the quit key (drain whatever is buffered). */
-        unsigned char c;
-        while (sys_read(0, &c, 1) == 1) {
+        int c;
+        while ((c = sys_getkey_nb()) >= 0) {
             if (c == 'q' || c == 'Q') {
                 put_s("\033[2J\033[H");
-                sys_fcntl(0, F_SETFL, 0);
                 return 0;
             }
         }

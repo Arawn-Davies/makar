@@ -36,6 +36,7 @@
 #define VIRTIO_NET_MAX_QSZ        256u
 #define VIRTIO_NET_RX_BUF_SIZE    2048u
 #define VIRTIO_NET_TX_BUF_SIZE    2048u
+#define VIRTIO_NET_TX_SLOTS       32u     /* bits in tx_free */
 #define VIRTIO_NET_DMA_MIN_PHYS  0x00100000u
 
 typedef struct __attribute__((packed)) {
@@ -93,7 +94,8 @@ typedef struct {
     uint32_t rx_buf_phys;
     uint8_t *rx_bufs;
     uint32_t tx_buf_phys;
-    uint8_t *tx_buf;
+    uint8_t *tx_bufs;
+    uint32_t tx_free;                   /* a bit per slot the device is done with */
 } virtio_net_dev_t;
 
 static virtio_net_dev_t s_vnet;
@@ -238,14 +240,18 @@ static int alloc_buffers(void)
     s_vnet.rx_bufs = (uint8_t *)(uintptr_t)s_vnet.rx_buf_phys;
     memset(s_vnet.rx_bufs, 0, (1u << rx_order) * PMM_FRAME_SIZE);
 
-    unsigned tx_order = order_for_bytes(VIRTIO_NET_TX_BUF_SIZE);
+    uint32_t tx_slots = s_vnet.txq.size / 2;
+    if (tx_slots > VIRTIO_NET_TX_SLOTS)
+        tx_slots = VIRTIO_NET_TX_SLOTS;
+    s_vnet.tx_free = 0xFFFFFFFFu >> (32u - tx_slots);
+    unsigned tx_order = order_for_bytes(tx_slots * VIRTIO_NET_TX_BUF_SIZE);
     if (tx_order >= PMM_MAX_ORDER)
         return -1;
     s_vnet.tx_buf_phys = dma_alloc_pages(tx_order);
     if (s_vnet.tx_buf_phys == PMM_ALLOC_ERROR)
         return -1;
-    s_vnet.tx_buf = (uint8_t *)(uintptr_t)s_vnet.tx_buf_phys;
-    memset(s_vnet.tx_buf, 0, (1u << tx_order) * PMM_FRAME_SIZE);
+    s_vnet.tx_bufs = (uint8_t *)(uintptr_t)s_vnet.tx_buf_phys;
+    memset(s_vnet.tx_bufs, 0, (1u << tx_order) * PMM_FRAME_SIZE);
     return 0;
 }
 
@@ -350,6 +356,23 @@ const uint8_t *virtio_net_mac(void)
     return s_vnet.up ? s_vnet.mac : 0;
 }
 
+/* Take back the slots the device has finished sending. */
+static void tx_reclaim(void)
+{
+    virtio_queue_t *q = &s_vnet.txq;
+    volatile virtq_used_t *used = (volatile virtq_used_t *)q->used;
+    while (q->last_used != used->idx) {
+        uint32_t slot = used->ring[q->last_used % q->size].id / 2u;
+        if (slot < VIRTIO_NET_TX_SLOTS)
+            s_vnet.tx_free |= 1u << slot;
+        q->last_used++;
+    }
+}
+
+/* Queue a frame.  The device reads it some time after we return, so each frame
+ * keeps a buffer of its own until then.  Waiting here for a free one could take
+ * for ever under TCG, where the device may need this CPU to make progress: with
+ * none left the frame is refused, and TCP sends it again. */
 int virtio_net_send(const void *frame, uint16_t len)
 {
     if (!s_vnet.up || !frame || len == 0)
@@ -357,37 +380,43 @@ int virtio_net_send(const void *frame, uint16_t len)
     if ((uint32_t)len + sizeof(virtio_net_hdr_t) > VIRTIO_NET_TX_BUF_SIZE)
         return -1;
 
+    tx_reclaim();
+    if (!s_vnet.tx_free)
+        return -1;
+    uint32_t slot = 0;
+    while (!(s_vnet.tx_free & (1u << slot)))
+        slot++;
+    s_vnet.tx_free &= ~(1u << slot);
+
     virtio_queue_t *q = &s_vnet.txq;
+    uint32_t phys = s_vnet.tx_buf_phys + slot * VIRTIO_NET_TX_BUF_SIZE;
+    uint8_t *buf  = s_vnet.tx_bufs + slot * VIRTIO_NET_TX_BUF_SIZE;
+    uint16_t head = (uint16_t)(slot * 2);
+    uint16_t body = (uint16_t)(head + 1);
 
     /* virtio_net_hdr (zeroed: no checksum offload, no GSO) + frame, as a
      * legacy-safe two-descriptor chain: header desc -> frame desc. */
-    memset(s_vnet.tx_buf, 0, sizeof(virtio_net_hdr_t));
-    memcpy(s_vnet.tx_buf + sizeof(virtio_net_hdr_t), frame, len);
+    memset(buf, 0, sizeof(virtio_net_hdr_t));
+    memcpy(buf + sizeof(virtio_net_hdr_t), frame, len);
 
-    q->desc[0].addr_lo = s_vnet.tx_buf_phys;
-    q->desc[0].addr_hi = 0;
-    q->desc[0].len     = sizeof(virtio_net_hdr_t);
-    q->desc[0].flags   = VIRTQ_DESC_F_NEXT;
-    q->desc[0].next    = 1;
+    q->desc[head].addr_lo = phys;
+    q->desc[head].addr_hi = 0;
+    q->desc[head].len     = sizeof(virtio_net_hdr_t);
+    q->desc[head].flags   = VIRTQ_DESC_F_NEXT;
+    q->desc[head].next    = body;
 
-    q->desc[1].addr_lo = s_vnet.tx_buf_phys + sizeof(virtio_net_hdr_t);
-    q->desc[1].addr_hi = 0;
-    q->desc[1].len     = len;
-    q->desc[1].flags   = 0;
-    q->desc[1].next    = 0;
+    q->desc[body].addr_lo = phys + sizeof(virtio_net_hdr_t);
+    q->desc[body].addr_hi = 0;
+    q->desc[body].len     = len;
+    q->desc[body].flags   = 0;
+    q->desc[body].next    = 0;
 
     uint16_t avail = q->avail->idx;
-    q->avail->ring[avail % q->size] = 0;
+    q->avail->ring[avail % q->size] = head;
     vq_barrier();                       /* publish the ring slot before idx */
     q->avail->idx = (uint16_t)(avail + 1);
     vq_barrier();
     vp_outw(VIRTIO_PCI_QUEUE_NOTIFY, q->qsel);
-
-    /* Fire-and-forget.  Under QEMU/TCG the device drains the TX queue on its
-     * own thread once the guest yields the CPU; busy-waiting on the used ring
-     * here would starve that backend and never complete.  One outstanding TX
-     * buffer suffices for today's single-frame callers; a TX descriptor ring
-     * with lazy reclaim lands alongside lwIP. */
     return 0;
 }
 
@@ -432,5 +461,5 @@ int virtio_net_rx_poll(void *buf, uint16_t bufsz)
     vq_barrier();
     vp_outw(VIRTIO_PCI_QUEUE_NOTIFY, q->qsel);
 
-    return (int)frame_len;
+    return (int)copy_len;
 }

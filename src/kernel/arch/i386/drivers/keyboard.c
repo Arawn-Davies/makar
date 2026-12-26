@@ -112,9 +112,11 @@
 #include <kernel/atomic.h>
 #include <kernel/task.h>
 #include <kernel/signal.h>
+#include <kernel/pty.h>
 #include <kernel/timer.h>
 #include <kernel/vesa_tty.h>
 #include <kernel/serial.h>
+#include <kernel/sound.h>
 #include <kernel/ktest.h>
 #include <kernel/debug.h>   /* KPANIC -- debug panic chord */
 
@@ -313,6 +315,9 @@ typedef uint8_t kc_t;
 #define KC_LSUPER       KC_EXT(0x5B)   /* e0 5b - left Windows/Super  */
 #define KC_RSUPER       KC_EXT(0x5C)   /* e0 5c - right Windows/Super */
 #define KC_MENU         KC_EXT(0x5D)   /* e0 5d - Menu/Application    */
+#define KC_MUTE         KC_EXT(0x20)   /* the volume keys             */
+#define KC_VOL_DOWN     KC_EXT(0x2E)
+#define KC_VOL_UP       KC_EXT(0x30)
 
 /* ===========================================================================
  * Set-1 -> ASCII translation tables (US QWERTY).
@@ -1033,7 +1038,7 @@ static void on_make(kc_t kc)
      * before the kernel terminates them on the next schedule pass. */
     if (mod_ctrl && letter == 'c') {
         task_t *f = __atomic_load_n(&kb_focused, __ATOMIC_ACQUIRE);
-        if (f)
+        if (f && tty_console_isig(f))
             sig_send(f, SIGINT);
         kb_route(0x03);
         return;
@@ -1154,6 +1159,13 @@ static void deliver_kc(kc_t kc, int is_break)
      * Fires immediately: we're halting regardless, so IRQ context is fine. */
     if (!is_break && mod_ctrl && mod_alt && mod_shift && kc == KC_P)
         KPANIC("debug panic chord (Ctrl+Alt+Shift+P)");
+
+    /* The volume keys work whatever is running, and never reach it. */
+    if (kc == KC_MUTE || kc == KC_VOL_DOWN || kc == KC_VOL_UP) {
+        if (!is_break)
+            sound_volume_key(kc == KC_MUTE ? 0 : kc == KC_VOL_UP ? 5 : -5);
+        return;
+    }
 
     /* Scancode passthrough: raw set-1 byte (low7 | 0x80-break) for make AND
      * break, no translation.  e0-extended keys collapse to their low7 (e.g.
@@ -1575,6 +1587,13 @@ unsigned char keyboard_poll(void)
     return buf_pop();
 }
 
+int keyboard_has_input(void)
+{
+    vtty_drain_pending();
+    int s = slot_for_current();
+    return s >= 0 ? !slot_empty_v(&kb_slots[s]) : buf_count_v() != 0;
+}
+
 /*
  * keyboard_send_to - inject one byte directly into t's input ring.
  *
@@ -1711,6 +1730,13 @@ static void kb_service_cad(void)
 int kb_take_cad_pending(void)
 {
     return __atomic_exchange_n(&kb_cad_pending, 0, __ATOMIC_ACQ_REL) ? 1 : 0;
+}
+
+void keyboard_idle(void)
+{
+    vesa_tty_caret_blink_tick(timer_get_ticks());
+    vtty_drain_pending();
+    kb_service_cad();
 }
 
 unsigned char keyboard_getchar(void)

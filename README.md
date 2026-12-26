@@ -42,7 +42,7 @@ mouse-driven desktop with draggable/resizable windows, a dock with a status tray
 (terminal, files, editor, image viewer, clock, calculator, disk, net, display
 settings, installer). Other boot modes (console, verbose, sysadmin, hardware
 info, rescue) live under the bootloader's **Advanced options**. A userspace
-**Doom** port (`doom.elf`, vendored doomgeneric, no sound) runs windowed or
+**Doom** port (`doom.elf`, vendored doomgeneric, with sound and music) runs windowed or
 fullscreen; the FreeDOOM WADs are fetched by `getfreedoom.sh`. See
 [`docs/gui.md`](docs/gui.md).
 

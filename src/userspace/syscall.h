@@ -28,8 +28,6 @@
 #define NET_CTL_DNS_FLUSH    3
 #define NET_CTL_STATUS       4   /* 0=down, 1=limited, 2=connected (GUI indicator) */
 
-/* O_NONBLOCK for F_SETFL on stdin (fd 0).  Matches Linux i386 0x800. */
-#define O_NONBLOCK       0x800
 
 /* read(2) errno-style return for "no data and non-blocking". */
 #define EAGAIN           11
@@ -120,6 +118,14 @@ static inline long syscall4(long nr, long a1, long a2, long a3, long a4)
     return ret;
 }
 
+static inline long syscall5(long nr, long a1, long a2, long a3, long a4, long a5)
+{
+    long ret;
+    __asm__ volatile ("int $0x80"
+        : "=a"(ret) : "0"(nr), "b"(a1), "c"(a2), "d"(a3), "S"(a4), "D"(a5) : "memory");
+    return ret;
+}
+
 /* mmap(2) prot/flags (Linux i386).  Only anonymous mappings are supported. */
 #define PROT_NONE      0
 #define PROT_READ      1
@@ -179,7 +185,13 @@ static inline int sys_fork(void)
  * not implemented (always pass NULL / ignored). */
 static inline int sys_wait4(int pid, int *status, int options)
 {
-    return (int)syscall3(SYS_WAIT4, (long)pid, (long)status, (long)options);
+    int ws = 0;
+    int r = (int)syscall3(SYS_WAIT4, (long)pid, (long)&ws, (long)options);
+    /* The kernel reports a Linux wait status.  Callers here want what $? shows:
+     * the exit code, or 128 + the signal that killed the child. */
+    if (r > 0 && status)
+        *status = (ws & 0x7F) ? 128 + (ws & 0x7F) : (ws >> 8) & 0xFF;
+    return r;
 }
 
 /* wait(2): POSIX shorthand for wait4(-1, status, 0). */
@@ -190,15 +202,17 @@ static inline int sys_wait(int *status)
 
 /* execve(2): replace the calling task's address space with the ELF at
  * `path`.  argv is a NULL-terminated array of pointers to argument
- * strings (POSIX convention; argv[0] is the program name).  envp is
- * currently ignored by the kernel -- pass NULL.
+ * strings (POSIX convention; argv[0] is the program name).  envp is an array
+ * of "NAME=value" strings; NULL passes on the caller's own environment.
  *
  * On success this call does NOT return: control resumes at the new
  * ELF's entry point with argc/argv/envp on the user stack.  On failure
  * (file not found, malformed ELF, OOM) returns negative errno and the
  * original address space is still active. */
+extern char **__envp;               /* set by crt0 */
 static inline int sys_execve(const char *path, char *const argv[], char *const envp[])
 {
+    if (!envp) envp = __envp;
     return (int)syscall3(SYS_EXECVE, (long)path, (long)argv, (long)envp);
 }
 
@@ -305,6 +319,10 @@ static inline int sys_gettimeofday(struct timeval *tv)
 static inline int sys_clock_gettime(int clk, struct timespec *ts)
 {
     return (int)syscall2(SYS_CLOCK_GETTIME, (long)clk, (long)ts);
+}
+static inline long sys_getrandom(void *buf, unsigned int len, unsigned int flags)
+{
+    return syscall3(SYS_GETRANDOM, (long)buf, (long)len, (long)flags);
 }
 /* Set the system clock (writes the CMOS RTC).  Full field values: year e.g.
  * 2026, mon 1..12, day 1..31, hour 0..23, min/sec 0..59.  Returns 0 on success. */
@@ -491,10 +509,33 @@ static inline void sys_yield(void)
     syscall1(SYS_YIELD, 0);
 }
 
-/* Raw single-char keyboard read; returns unsigned byte (0x80-0x83 = arrows). */
+/* Wait for one key from fd 0, unechoed.  Returns a byte (KEY_* for arrows etc.), or
+ * a negative value once the terminal or pipe has closed. */
 static inline int sys_getkey(void)
 {
     return (int)syscall1(SYS_GETKEY, 0);
+}
+
+/* As sys_getkey(), but negative if no key is waiting. */
+static inline int sys_getkey_nb(void)
+{
+    return (int)syscall1(SYS_GETKEY, 1);
+}
+
+/* Terminal control; requests and structures are in makar_abi.h. */
+static inline int sys_ioctl(int fd, unsigned int req, long arg)
+{
+    return (int)syscall3(SYS_IOCTL, (long)fd, (long)req, arg);
+}
+
+static inline int sys_setsid(void)
+{
+    return (int)syscall1(SYS_SETSID, 0);
+}
+
+static inline int sys_setpgid(int pid, int pgid)
+{
+    return (int)syscall2(SYS_SETPGID, (long)pid, (long)pgid);
 }
 
 /* POSIX-style fcntl.  Currently supported: F_GETFL (cmd=3) returns the
@@ -589,25 +630,56 @@ static inline int sys_wget(const char *url, const char *outpath)
     return (int)syscall2(SYS_WGET, (long)url, (long)outpath);
 }
 
-/* ---- BSD sockets (TCP/IPv4 over the kernel lwIP stack) -------------------
- * The kernel owns the TCP/IP stack; these reach it.  read()/write()/close()
- * work on the returned fd directly, so HTTP and TLS live entirely up here in
- * userspace.  DNS is a kernel call (no userspace resolver yet). */
+/* ---- sockets ---------------------------------------------------------------
+ * read(), write(), poll() and close() work on them like on any descriptor. */
 static inline unsigned short mk_htons(unsigned short p)
 {
     return (unsigned short)((p << 8) | (p >> 8));
 }
 
-/* socket(AF_INET, SOCK_STREAM, IPPROTO_TCP) -> fd, or -1. */
+/* Returns a descriptor or a negative errno, as the other calls here do. */
 static inline int sys_socket(int domain, int type, int proto)
 {
     return (int)syscall3(SYS_SOCKET, (long)domain, (long)type, (long)proto);
 }
 
-/* connect(fd, sockaddr_in*, addrlen).  Blocks until connected.  0 / -1. */
 static inline int sys_connect(int fd, const struct sockaddr_in *addr, int addrlen)
 {
     return (int)syscall3(SYS_CONNECT, (long)fd, (long)addr, (long)addrlen);
+}
+
+static inline int sys_bind(int fd, const struct sockaddr_in *addr, int addrlen)
+{
+    return (int)syscall3(SYS_BIND, (long)fd, (long)addr, (long)addrlen);
+}
+
+static inline int sys_listen(int fd, int backlog)
+{
+    return (int)syscall2(SYS_LISTEN, (long)fd, (long)backlog);
+}
+
+/* `addr` may be NULL.  `flags`: SOCK_NONBLOCK, SOCK_CLOEXEC. */
+static inline int sys_accept4(int fd, struct sockaddr_in *addr, int *addrlen, int flags)
+{
+    return (int)syscall4(SYS_ACCEPT4, (long)fd, (long)addr, (long)addrlen, (long)flags);
+}
+
+static inline int sys_setsockopt(int fd, int level, int opt, const void *val, int len)
+{
+    return (int)syscall5(SYS_SETSOCKOPT, (long)fd, (long)level, (long)opt, (long)val, (long)len);
+}
+
+static inline int sys_getsockopt(int fd, int level, int opt, void *val, int *len)
+{
+    return (int)syscall5(SYS_GETSOCKOPT, (long)fd, (long)level, (long)opt, (long)val, (long)len);
+}
+
+/* Give up on connecting, reading or writing after `secs` without progress. */
+static inline void sys_sock_timeout(int fd, int secs)
+{
+    struct timeval t = { secs, 0 };
+    sys_setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &t, (int)sizeof t);
+    sys_setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &t, (int)sizeof t);
 }
 
 /* Resolve `host` to ip[4] via kernel lwIP DNS.  0 on success, -1 on failure. */
@@ -626,6 +698,7 @@ static inline int sys_tcp_connect(const char *host, unsigned short port)
     int fd = sys_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (fd < 0)
         return -1;
+    sys_sock_timeout(fd, 15);
     struct sockaddr_in sa;
     sa.sin_family      = AF_INET;
     sa.sin_port        = mk_htons(port);
@@ -742,13 +815,6 @@ static inline int sys_passwd(const char *oldp, const char *newp)
 static inline int sys_cad_pending(void)
 {
     return (int)syscall1(SYS_CAD_PENDING, 0);
-}
-/* Publish a pty window size onto a pipe fd so a piped child's SYS_TERM_SIZE
- * reports it (GUI terminal -> shell).  0 ok, -1 if fd isn't a pipe. */
-static inline int sys_pty_winsize(int fd, int cols, int rows)
-{
-    return (int)syscall2(SYS_PTY_WINSIZE, fd,
-                         ((long)(cols & 0xFFFF) << 16) | (rows & 0xFFFF));
 }
 static inline int sys_gui_close(void)
 {

@@ -27,5 +27,6 @@
 #define SIGCONT  18
 #define SIGSTOP  19
 #define SIGTSTP  20
+#define SIGWINCH 28
 
 #endif /* _MAKAR_SIGNALS_H */

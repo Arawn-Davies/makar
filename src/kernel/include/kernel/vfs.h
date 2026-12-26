@@ -148,6 +148,9 @@ void vfs_prepare_shutdown(void);
  *
  * All functions return 0 on success, negative on error.
  */
+/* Turn `path` into an absolute, normalised one using the task's directory. */
+void vfs_abspath(const char *path, char out[VFS_PATH_MAX]);
+
 int vfs_ls(const char *path);
 int vfs_cd(const char *path);
 int vfs_cat(const char *path);
@@ -162,6 +165,10 @@ int vfs_mkdir(const char *path);
  * Return 0 on success, negative on error.
  */
 int vfs_read_file(const char *path, void *buf, uint32_t bufsz, uint32_t *out_sz);
+
+/* The same without asking whether the calling task may read the file: for what the
+ * kernel reads for itself. */
+int vfs_read_system_file(const char *path, void *buf, uint32_t bufsz, uint32_t *out_sz);
 
 /* Byte-range read for demand-paged / page-cache file I/O.  Supported only on
  * seekable disk backends (ext2/fat32/iso9660); returns -1 otherwise.  Returns

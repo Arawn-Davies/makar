@@ -34,6 +34,8 @@
 #include <kernel/vfs.h>
 #include <kernel/devfs.h>
 #include <kernel/tmpfs.h>
+#include <kernel/sound.h>
+#include <makar_sound.h>
 #include <kernel/asm.h>
 #include <kernel/keyboard.h>
 #include <kernel/surface.h>
@@ -64,7 +66,7 @@ volatile int ktest_bg_done = 0;
  * inside the RUN macro in ktest_bg_task; total is fixed at compile time so
  * the bar length is known the moment shell_run starts. */
 volatile int ktest_bg_completed = 0;
-const    int ktest_bg_total     = 21;   /* keep in sync with RUN() calls below */
+const    int ktest_bg_total     = 25;   /* keep in sync with RUN() calls below */
 
 /* When set, suppress VGA output for pass lines and suite headers. */
 int ktest_muted = 0;
@@ -185,6 +187,29 @@ static void test_fpu(void)
 static void test_string(void)
 {
     ktest_begin("string", "freestanding libc string ops (strlen/strcmp/strncmp/memset/strcpy)");
+
+    /* Every length and alignment around a word, with guards, against plain loops. */
+    {
+        static unsigned char src[32], got[32], want[32];
+        int bad = 0;
+        for (unsigned int i = 0; i < 32; i++) src[i] = (unsigned char)(i * 7 + 1);
+        for (unsigned int from = 0; from < 5; from++)
+            for (unsigned int to = 0; to < 9; to++)
+                for (unsigned int n = 0; n < 19; n++) {
+                    for (unsigned int i = 0; i < 32; i++) got[i] = want[i] = src[i];
+                    for (unsigned int i = 0; i < n; i++) want[to + i] = src[from + i];
+                    memmove(got + to, got + from, n);       /* overlapping, both ways */
+                    bad += memcmp(got, want, 32) != 0;
+                    for (unsigned int i = 0; i < 32; i++) got[i] = want[i] = 0xEE;
+                    for (unsigned int i = 0; i < n; i++) want[to + i] = src[from + i];
+                    memcpy(got + to, src + from, n);
+                    bad += memcmp(got, want, 32) != 0;
+                    for (unsigned int i = 0; i < n; i++) want[to + i] = 0x9A;
+                    memset(got + to, 0x19A, n);
+                    bad += memcmp(got, want, 32) != 0;
+                }
+        KTEST_ASSERT(bad == 0);
+    }
 
     KTEST_ASSERT(strlen("hello") == 5);
     KTEST_ASSERT(strlen("") == 0);
@@ -406,6 +431,20 @@ static void test_pci_bind(void)
 
     KTEST_ASSERT(pci_probe_all() == 0);          /* re-probe skips bound devices */
 
+    /* This also runs behind a normal boot, and /proc/hardware shows drivers. */
+    for (int i = 0; i < pci_device_count; i++)
+        if (pci_devices[i].driver == test_pci_drv.name)
+            pci_devices[i].driver = NULL;
+
+    static char hw[8192];
+    uint32_t got = 0;
+    KTEST_ASSERT(vfs_read_file("/proc/hardware", hw, sizeof(hw) - 1, &got) == 0);
+    hw[got < sizeof(hw) ? got : sizeof(hw) - 1] = '\0';
+    KTEST_ASSERT(strncmp(hw, "BUS  ADDRESS IRQ DRIVER      TYPE            NAME\n", 50) == 0);
+    KTEST_ASSERT(strstr(hw, "\nPCI  00:00.0 ") != NULL);
+    KTEST_ASSERT(strstr(hw, "\nISA  060     1   keyboard    Input           PS/2 keyboard\n") != NULL);
+    KTEST_ASSERT(strstr(hw, "ktest-hostbridge") == NULL);
+
     ktest_summary();
 }
 
@@ -469,9 +508,14 @@ static void test_virtio_net(void)
     memcpy(arp + 22, mac, 6);
     be32(arp + 28, 0x0a00020f);   /* 10.0.2.15 */
     be32(arp + 38, 0x0a000202);   /* 10.0.2.2 */
-
-    Serial_WriteString("[ktest] netdev: TX ARP who-has 10.0.2.2\n");
-    int tx_rc = netdev_send(arp, sizeof(arp));
+    /* Four in a row, told apart by our own address: a frame must not overwrite
+     * the one before it while the card is still to read that. */
+    Serial_WriteString("[ktest] netdev: TX 4 ARP who-has 10.0.2.2\n");
+    int tx_rc = 0;
+    for (int i = 0; i < 4; i++) {
+        arp[31] = (uint8_t)(12 + i);    /* 10.0.2.12 to .15 */
+        tx_rc |= netdev_send(arp, sizeof(arp));
+    }
     Serial_WriteString("[ktest] netdev: TX rc=");
     Serial_WriteDec((uint32_t)tx_rc);
     Serial_WriteString("\n");
@@ -481,7 +525,7 @@ static void test_virtio_net(void)
      * the CPU so the device's TX/RX backend and slirp's ARP responder get to
      * run.  ~3 s wall-clock budget at 100 Hz. */
     uint8_t rx[1600];
-    int got_reply = 0;
+    int got_reply = 0;                  /* a bit for each request */
     int rx_frames = 0;
     uint32_t t0 = timer_get_ticks();
     while (timer_get_ticks() - t0 < 300) {
@@ -498,18 +542,19 @@ static void test_virtio_net(void)
             rd_be16(rx + 12) == 0x0806 &&      /* ARP                     */
             rd_be16(rx + 20) == 0x0002 &&      /* reply                   */
             rd_be32(rx + 28) == 0x0a000202 &&  /* sender 10.0.2.2 (slirp) */
-            rd_be32(rx + 38) == 0x0a00020f &&  /* target 10.0.2.15 (us)   */
+            (rd_be32(rx + 38) & ~3u) == 0x0a00020c &&
             memcmp(rx + 32, mac, 6) == 0) {    /* target MAC = ours       */
-            got_reply = 1;
-            break;
+            got_reply |= 1 << (rx[41] & 3);
+            if (got_reply == 15)
+                break;
         }
         task_yield();
     }
 
     Serial_WriteString("[ktest] netdev: rx_frames=");
     Serial_WriteDec((uint32_t)rx_frames);
-    Serial_WriteString(got_reply ? " ARP reply received\n" : " TIMEOUT (no ARP reply)\n");
-    KTEST_ASSERT(got_reply);
+    Serial_WriteString(got_reply == 15 ? " ARP replies received\n" : " TIMEOUT (ARP reply missing)\n");
+    KTEST_ASSERT(got_reply == 15);
     ktest_summary();
 }
 
@@ -1041,6 +1086,22 @@ static void test_tmpfs(void)
     /* Delete and confirm the file disappears. */
     KTEST_ASSERT(vfs_delete_file("/tmp/probe.bin") == 0);
     KTEST_ASSERT(vfs_file_exists("/tmp/probe.bin") == 0);
+
+    /* Directories: made first, listed one level at a time, removed when empty. */
+    KTEST_ASSERT(vfs_write_file("/tmp/kd/a", "x", 1) != 0);
+    KTEST_ASSERT(vfs_mkdir("/tmp/kd") == 0);
+    KTEST_ASSERT(vfs_mkdir("/tmp/kd") != 0);
+    KTEST_ASSERT(vfs_stat("/tmp/kd", &st) == 0 && st.kind == VFS_STAT_DIR);
+    KTEST_ASSERT(vfs_write_file("/tmp/kd/a", "x", 1) == 0);
+    KTEST_ASSERT(vfs_write_file("/tmp/kd", "x", 1) != 0);
+    KTEST_ASSERT(vfs_delete_dir("/tmp/kd") != 0);
+    KTEST_ASSERT(vfs_rename("/tmp/kd", "/tmp/kd/in") != 0);
+    KTEST_ASSERT(vfs_rename("/tmp/kd", "/tmp/kdir2") == 0);
+    KTEST_ASSERT(vfs_file_exists("/tmp/kdir2/a") == 1 && vfs_file_exists("/tmp/kd/a") == 0);
+    KTEST_ASSERT(vfs_rename("/tmp/kdir2", "/tmp/kd") == 0);
+    KTEST_ASSERT(vfs_delete_file("/tmp/kd/a") == 0);
+    KTEST_ASSERT(vfs_delete_dir("/tmp/kd") == 0);
+    KTEST_ASSERT(vfs_stat("/tmp/kd", &st) != 0);
 
     /* Dynamic file records: more than the historical 16-slot table should
      * work, and deleting them should release the records again. */
@@ -2034,6 +2095,12 @@ static void test_procfs_tasks(void)
     char buf[1024];
     uint32_t got = 0;
     KTEST_ASSERT(vfs_read_file("/proc/tasks", buf, sizeof(buf) - 1, &got) == 0);
+    /* A buffer of exactly the file's size gets all of it. */
+    char users[256];
+    uint32_t len = 0, got2 = 0;
+    KTEST_ASSERT(vfs_read_file("/proc/passwd", users, sizeof(users), &len) == 0);
+    KTEST_ASSERT(vfs_read_file("/proc/passwd", users, len, &got2) == 0);
+    KTEST_ASSERT(got2 == len && len > 0 && users[len - 1] == '\n');
     KTEST_ASSERT(got > 0);
     if (got >= sizeof(buf)) got = sizeof(buf) - 1;
     buf[got] = '\0';
@@ -2294,13 +2361,13 @@ static void test_syscall(void)
     syscall_dispatch(&regs);
     KTEST_ASSERT(regs.eax == sizeof(msg) - 1);
 
-    /* SYS_WRITE to an invalid fd must return -1. */
+    /* SYS_WRITE to an invalid fd must return -EBADF. */
     regs.eax = SYS_WRITE;
     regs.ebx = 99;   /* no such fd */
     regs.ecx = (uint32_t)(uintptr_t)msg;
     regs.edx = 1;
     syscall_dispatch(&regs);
-    KTEST_ASSERT(regs.eax == (uint32_t)-1);
+    KTEST_ASSERT(regs.eax == (uint32_t)-9);
 
     /* Unknown syscall must return -ENOSYS (not crash). */
     regs.eax = 9999;
@@ -2375,11 +2442,11 @@ static void test_fd_table(void)
     /* Lowest free slot in a fresh default table is 3. */
     int a = fd_alloc(aux);
     KTEST_ASSERT(a == 3);
-    aux->slots[a].kind = FD_KIND_FILE;
-    aux->slots[a].data = (uint8_t *)kmalloc(16);
-    KTEST_ASSERT(aux->slots[a].data != NULL);
-    aux->slots[a].size = 16;
-    aux->slots[a].pos  = 0;
+    aux->slots[a]->kind = FD_KIND_FILE;
+    aux->slots[a]->data = (uint8_t *)kmalloc(16);
+    KTEST_ASSERT(aux->slots[a]->data != NULL);
+    aux->slots[a]->size = 16;
+    aux->slots[a]->pos  = 0;
 
     /* Next alloc skips the now-occupied slot 3 -> 4. */
     int b = fd_alloc(aux);
@@ -2401,9 +2468,9 @@ static void test_fd_table(void)
     KTEST_ASSERT(fd_close(NULL, 0) == -1);
 
     /* fd_table_destroy frees any open file payloads as well as the table. */
-    aux->slots[c].kind = FD_KIND_FILE;
-    aux->slots[c].data = (uint8_t *)kmalloc(8);
-    aux->slots[c].size = 8;
+    aux->slots[c]->kind = FD_KIND_FILE;
+    aux->slots[c]->data = (uint8_t *)kmalloc(8);
+    aux->slots[c]->size = 8;
     /* Leave path[0] = '\0' so the destroy-time flush is a no-op
      * (fd_flush_one short-circuits on empty paths). */
     fd_table_destroy(aux);   /* no leaks even with an open file */
@@ -2423,8 +2490,8 @@ static void test_fd_table(void)
  *   B. lseek-past-EOF + SYS_WRITE zero-fills the gap.
  *   C. SYS_STAT on /proc/uname returns S_IFREG + non-zero size.
  *   D. SYS_STAT on a missing path returns -1.
- *   E. fd_table_clone clears `dirty` on child FILE slots and gives them
- *      their own buffer (no aliasing back to the parent).
+ *   E. dup and fork share FILE entries with a reference count; close-on-exec
+ *      drops only the marked descriptor.
  *   F. fd_close on a dirty FILE slot whose path points at a non-writable
  *      route returns -1 (flush propagates the backend error).
  * --------------------------------------------------------------------------- */
@@ -2432,7 +2499,7 @@ static void test_file_fd(void)
 {
     ktest_begin("file_fd",
                 "growable FD_KIND_FILE buffer, lseek-past-EOF zero-fill, "
-                "SYS_STAT, fork-clone-clears-dirty, flush-error propagation");
+                "SYS_STAT, dup/fork sharing, flush-error propagation");
 
     task_t *cur = task_current();
     KTEST_ASSERT(cur != NULL);
@@ -2441,7 +2508,7 @@ static void test_file_fd(void)
     /* ---- A. growable buffer (write 192 KiB past the old 64 KiB cap) ---- */
     int fd = fd_alloc(cur->fd_table);
     KTEST_ASSERT(fd >= 0);
-    fd_entry_t *e = &cur->fd_table->slots[fd];
+    fd_entry_t *e = cur->fd_table->slots[fd];
     memset(e, 0, sizeof(*e));
     e->kind     = FD_KIND_FILE;
     e->writable = 1;
@@ -2475,7 +2542,7 @@ static void test_file_fd(void)
     /* ---- B. lseek-past-EOF zero-fill ---- */
     fd = fd_alloc(cur->fd_table);
     KTEST_ASSERT(fd >= 0);
-    e = &cur->fd_table->slots[fd];
+    e = cur->fd_table->slots[fd];
     memset(e, 0, sizeof(*e));
     e->kind     = FD_KIND_FILE;
     e->writable = 1;
@@ -2539,39 +2606,39 @@ static void test_file_fd(void)
         KTEST_ASSERT(r.eax == (uint32_t)-1);
     }
 
-    /* ---- E. fork-clone clears dirty + gives the child its own buffer ---- */
+    /* ---- E. fork and dup share the open file; terminals stay private ---- */
     {
         fd_table_t *parent = fd_table_create_default();
         KTEST_ASSERT(parent != NULL);
         int pfd = fd_alloc(parent);
         KTEST_ASSERT(pfd >= 0);
-        fd_entry_t *pe = &parent->slots[pfd];
-        memset(pe, 0, sizeof(*pe));
+        fd_entry_t *pe = parent->slots[pfd];
         pe->kind     = FD_KIND_FILE;
         pe->writable = 1;
         pe->data     = (uint8_t *)kmalloc(32);
         pe->capacity = 32;
         pe->size     = 4;
-        pe->dirty    = 1;
         memcpy(pe->data, "abcd", 4);
-        /* No path so any accidental flush is harmless. */
+        /* No path, so nothing is written back. */
+
+        int dfd = fd_dup(parent, pfd, 10);
+        KTEST_ASSERT(dfd == 10);
+        KTEST_ASSERT(parent->slots[dfd] == pe && pe->refs == 1);
+        parent->cloexec[dfd] = 1;
 
         fd_table_t *child = fd_table_clone(parent);
         KTEST_ASSERT(child != NULL);
-        fd_entry_t *ce = &child->slots[pfd];
-        KTEST_ASSERT(ce->kind == FD_KIND_FILE);
-        KTEST_ASSERT(ce->data != pe->data);          /* deep copy */
-        KTEST_ASSERT(ce->size == 4);
-        KTEST_ASSERT(ce->dirty == 0);                /* the key invariant */
-        KTEST_ASSERT(memcmp(ce->data, "abcd", 4) == 0);
+        KTEST_ASSERT(child->slots[pfd] == pe && child->slots[dfd] == pe);
+        KTEST_ASSERT(pe->refs == 3);
+        KTEST_ASSERT(child->slots[0] != parent->slots[0]);
 
-        /* Mutating the parent buffer must not show up in the child. */
-        pe->data[0] = 'X';
-        KTEST_ASSERT(ce->data[0] == 'a');
+        fd_close_on_exec(child);
+        KTEST_ASSERT(fd_get(child, dfd) == NULL);
+        KTEST_ASSERT(fd_get(child, pfd) == pe);
 
-        /* Tear down without flushing (path empty). */
-        pe->dirty = 0;
+        /* The file outlives the parent's descriptors, until the last close. */
         fd_table_destroy(parent);
+        KTEST_ASSERT(pe->refs == 0 && pe->data[0] == 'a');
         fd_table_destroy(child);
     }
 
@@ -2584,7 +2651,7 @@ static void test_file_fd(void)
         fd_table_t *t = fd_table_create_default();
         KTEST_ASSERT(t != NULL);
         int xfd = fd_alloc(t);
-        fd_entry_t *xe = &t->slots[xfd];
+        fd_entry_t *xe = t->slots[xfd];
         memset(xe, 0, sizeof(*xe));
         xe->kind     = FD_KIND_FILE;
         xe->writable = 1;
@@ -2894,6 +2961,106 @@ static void test_preempt(void)
 }
 
 /* ---------------------------------------------------------------------------
+ * Suite: disk sharing
+ *
+ * The file systems read through shared sector buffers, so everything that
+ * touches one needs the disk lock.  vfs_stat once went without, and programs
+ * started at the same time got directory entries in the middle of their code.
+ * ------------------------------------------------------------------------- */
+static volatile int stat_run;
+
+static void test_disk_stat_loop(void)
+{
+    vfs_stat_info_t st;
+    while (stat_run)
+        vfs_stat("/apps/sh.elf", &st);
+    task_exit();
+}
+
+static uint32_t file_sum(const char *path, uint8_t *buf, uint32_t size)
+{
+    uint32_t got = 0, h = 0;
+    if (vfs_read_file(path, buf, size, &got) != 0 || got != size)
+        return 0;
+    for (uint32_t i = 0; i < got; i++)
+        h = (h << 5 | h >> 27) ^ buf[i];
+    return h;
+}
+
+static volatile int hold_step;
+
+static void test_lock_holder(void)
+{
+    vfs_fs_lock();
+    hold_step = 1;
+    while (hold_step == 1)
+        task_yield();
+    vfs_fs_unlock();
+    for (;;)
+        task_yield();
+}
+
+/* A task killed while it holds a lock must release it before it ends. */
+static void test_kill_lock_holder(void)
+{
+    ktest_begin("kill_lock_holder", "SIGKILL waits until the task has released the disk lock");
+
+    hold_step = 0;
+    task_t *t = task_create("lock_holder", test_lock_holder);
+    KTEST_ASSERT(t != NULL);
+    if (!t) { ktest_summary(); return; }
+    for (int i = 0; i < 256 && !hold_step; i++)
+        task_yield();
+    KTEST_ASSERT(hold_step == 1);
+
+    sig_send(t, SIGKILL);
+    for (int i = 0; i < 16; i++)
+        task_yield();
+    int early = t->state == TASK_DEAD;
+    KTEST_ASSERT(!early);
+    if (!early) {                       /* else the lock is lost: don't wait for it */
+        hold_step = 2;
+        for (int i = 0; i < 256 && t->state != TASK_DEAD; i++)
+            task_yield();
+        KTEST_ASSERT(t->state == TASK_DEAD);
+        vfs_fs_lock();
+        vfs_fs_unlock();
+    }
+    ktest_summary();
+}
+
+static void test_disk_sharing(void)
+{
+    ktest_begin("disk_sharing", "file reads stay intact while another task uses the disk");
+
+    static const char path[] = "/apps/sh.elf";
+    vfs_stat_info_t st;
+    if (vfs_stat(path, &st) != 0) {
+        Serial_WriteString("[ktest] disk_sharing: no /apps, skipping\n");
+        ktest_summary();
+        return;
+    }
+    uint8_t *buf = (uint8_t *)kmalloc(st.size);
+    KTEST_ASSERT(buf != NULL);
+    if (!buf) { ktest_summary(); return; }
+    uint32_t want = file_sum(path, buf, st.size);
+
+    stat_run = 1;
+    task_t *t = task_create("disk_stat", test_disk_stat_loop);
+    int bad = 0;
+    for (int i = 0; i < 40; i++)
+        bad += file_sum(path, buf, st.size) != want;
+    stat_run = 0;
+    for (int i = 0; i < 256 && t && t->state != TASK_DEAD; i++)
+        task_yield();
+
+    KTEST_ASSERT(t && t->state == TASK_DEAD);
+    KTEST_ASSERT(bad == 0);
+    kfree(buf);
+    ktest_summary();
+}
+
+/* ---------------------------------------------------------------------------
  * Suite: GDT
  *
  * Verifies that the GDT segment descriptors ring-3 entry depends on are
@@ -3094,7 +3261,7 @@ static int s_echo_argc = 2;
 
 static void elf_exec_task_entry(void)
 {
-    elf_exec("/apps/echo.elf", s_echo_argc, s_echo_argv);
+    elf_exec("/apps/echo.elf", s_echo_argc, s_echo_argv, NULL);
     task_exit();
 }
 
@@ -3173,7 +3340,7 @@ static void hello_arg_entry(void)
     Serial_WriteString("[ktest]   >>> elf_exec(\"hello.elf\", argc=2, argv=[\"hello\",\"tester\"])\n");
     Serial_WriteString("[ktest]   ----- BEGIN RING 3 OUTPUT -----\n");
 
-    elf_exec("/apps/hello.elf", s_hello_argc, s_hello_argv);
+    elf_exec("/apps/hello.elf", s_hello_argc, s_hello_argv, NULL);
 
     /* Only reached on elf_exec failure (e.g. file missing). On success the
      * ring-3 program returns via SYS_EXIT, which calls task_exit() directly
@@ -3319,11 +3486,15 @@ static void test_vesa_resolution(void)
 
         res_countdown(name);
 
+        preempt_disable();
         vesa_tty_set_scale(scale);
         if (hw)
             bochs_vbe_set_mode(w, h, 32);
         vesa_update_geometry(w, h, 32);
         vesa_tty_init();
+        preempt_enable();
+        vesa_put_pixel(w, 0, 0);        /* off the screen: ignored */
+        vesa_put_pixel(0, h, 0);
 
         /* Hold the new resolution for 1 second so it is visible. */
         t_writestring("[ktest] vesa_resolution: now at ");
@@ -3349,11 +3520,13 @@ static void test_vesa_resolution(void)
     t_dec(saved_w); t_writestring("x"); t_dec(saved_h);
     t_writestring("\n");
     uint32_t restore_scale = (saved_w >= 1280) ? 2u : 1u;
+    preempt_disable();
     vesa_tty_set_scale(restore_scale);
     if (hw)
         bochs_vbe_set_mode(saved_w, saved_h, 32);
     vesa_update_geometry(saved_w, saved_h, 32);
     vesa_tty_init();
+    preempt_enable();
 
     ktest_summary();
 }
@@ -3780,6 +3953,103 @@ static void test_unzip(void)
     ktest_summary();
 }
 
+/* ---------------------------------------------------------------------------
+ * Suite: sound
+ *
+ * The mixer against a card that only records what it is given.
+ * ------------------------------------------------------------------------- */
+static int16_t s_fake_block[SOUND_BLOCK * 2];
+static int     s_fake_submits, s_fake_busy = 1;
+static int16_t *fake_buffer(void) { return s_fake_block; }
+static void     fake_submit(void) { s_fake_submits++; s_fake_busy = 1; }
+static int      fake_queued(void) { return s_fake_busy ? 3 : 0; }
+
+/* Mix one block into s_fake_block; 1 if there was anything to play. */
+static int fake_mix(uint32_t tick)
+{
+    int before = s_fake_submits;
+    uint32_t flags;
+    /* The timer calls sound_tick() too, and must not do so in the middle. */
+    asm volatile ("pushfl; popl %0; cli" : "=r"(flags) : : "memory");
+    s_fake_busy = 0;
+    sound_tick(tick);
+    s_fake_busy = 1;
+    asm volatile ("pushl %0; popfl" : : "r"(flags) : "memory", "cc");
+    return s_fake_submits - before;
+}
+
+static void test_sound(void)
+{
+    ktest_begin("sound", "/dev/dsp: conversion, mixing, volume, close");
+    static const sound_card_t fake = { "fake", 3, fake_buffer, fake_submit, fake_queued };
+    static int16_t pcm[1024 * 2];
+    static uint8_t pcm8[1024];
+    fd_entry_t a, b, m;
+    memset(&a, 0, sizeof(a));
+    memset(&b, 0, sizeof(b));
+    memset(&m, 0, sizeof(m));
+
+    s_fake_busy = 1;
+    const sound_card_t *real = sound_set_card(&fake);
+    int rate = 48000, two = 2, fmt = AFMT_S16_LE, vol = 50 | 100 << 8, slow = 24000;
+    KTEST_ASSERT(sound_open(&a, 0) == 0 && sound_open(&b, 0) == 0 && sound_open(&m, 1) == 0);
+    int old_vol = 0;
+    KTEST_ASSERT(sound_ioctl(&m, SOUND_MIXER_READ_VOLUME, (uint32_t)(uintptr_t)&old_vol) == 0);
+    KTEST_ASSERT(sound_ioctl(&m, SOUND_MIXER_WRITE_VOLUME, (uint32_t)(uintptr_t)&vol) == 0);
+    KTEST_ASSERT(sound_ioctl(&a, SNDCTL_DSP_SPEED, (uint32_t)(uintptr_t)&rate) == 0 && rate == 48000);
+    KTEST_ASSERT(sound_ioctl(&a, SNDCTL_DSP_CHANNELS, (uint32_t)(uintptr_t)&two) == 0 && two == 2);
+    KTEST_ASSERT(sound_ioctl(&a, SNDCTL_DSP_SETFMT, (uint32_t)(uintptr_t)&fmt) == 0);
+    KTEST_ASSERT(sound_ioctl(&b, SNDCTL_DSP_SPEED, (uint32_t)(uintptr_t)&slow) == 0);
+
+    KTEST_ASSERT(fake_mix(1) == 0);                             /* silence: the card may stop */
+    for (int i = 0; i < 1024; i++) {
+        pcm[i * 2] = 1000;
+        pcm[i * 2 + 1] = -1000;
+        pcm8[i] = 128 + 16;                                     /* 4096 as 16 bits */
+    }
+    KTEST_ASSERT(sound_write(&a, pcm, sizeof(pcm)) == (long)sizeof(pcm));
+    KTEST_ASSERT(fake_mix(1) == 1);
+    KTEST_ASSERT(s_fake_block[200] == 500 && s_fake_block[201] == -1000);
+
+    KTEST_ASSERT(sound_write(&b, pcm8, 512) == 512);            /* mono at half the rate */
+    KTEST_ASSERT(fake_mix(1) == 1);
+    KTEST_ASSERT(s_fake_block[200] == (1000 + 4096) / 2 && s_fake_block[201] == 3096);
+    KTEST_ASSERT(fake_mix(1) == 1);
+    KTEST_ASSERT(s_fake_block[200] == 4096 / 2);                /* 1024 frames from 512 */
+    KTEST_ASSERT(fake_mix(1) == 0);
+
+    /* A short sound is still heard after the close. */
+    KTEST_ASSERT(sound_write(&b, pcm8, 64) == 64);
+    sound_close(&b);
+    KTEST_ASSERT(fake_mix(1) == 1 && s_fake_block[100] == 4096 / 2 && s_fake_block[600] == 0);
+
+    /* Volume per program, mute, and the keyboard's volume keys. */
+    sound_stream_t st = { .index = 0 };
+    while (sound_ioctl(&m, SOUND_MIXER_GET_STREAM, (uint32_t)(uintptr_t)&st) == 0 && !st.pid) st.index++;
+    KTEST_ASSERT(st.pid == task_current()->pid && st.volume == 100);
+    st.volume = 50;
+    KTEST_ASSERT(sound_ioctl(&m, SOUND_MIXER_SET_STREAM, (uint32_t)(uintptr_t)&st) == 0);
+    KTEST_ASSERT(sound_write(&a, pcm, sizeof(pcm)) == (long)sizeof(pcm));
+    KTEST_ASSERT(fake_mix(1) == 1 && s_fake_block[200] == 250);
+    keyboard_test_feed(0xE0); keyboard_test_feed(0x20);
+    keyboard_test_feed(0xE0); keyboard_test_feed(0xA0);
+    KTEST_ASSERT(fake_mix(1) == 1 && s_fake_block[200] == 0);   /* muted, still advancing */
+    keyboard_test_feed(0xE0); keyboard_test_feed(0x30);
+    keyboard_test_feed(0xE0); keyboard_test_feed(0xB0);
+    KTEST_ASSERT(sound_ioctl(&m, SOUND_MIXER_READ_VOLUME, (uint32_t)(uintptr_t)&vol) == 0);
+    KTEST_ASSERT(vol == (55 | 100 << 8));
+
+    a.flags = FD_FLAG_NONBLOCK;
+    long n = 0, r;
+    while ((r = sound_write(&a, pcm, sizeof(pcm))) > 0 && n < 100000) n += r;
+    KTEST_ASSERT(r == -11 && n >= 8000 * 4 && sound_poll(&a) == 0);
+    KTEST_ASSERT(sound_ioctl(&a, SNDCTL_DSP_RESET, 0) == 0 && sound_poll(&a) != 0);
+
+    sound_ioctl(&m, SOUND_MIXER_WRITE_VOLUME, (uint32_t)(uintptr_t)&old_vol);
+    sound_close(&a);
+    sound_set_card(real);
+}
+
 /* microhash-ng + /etc/shadow.  Regression for the original microhash, which
  * ignored bytes 16-31 of each block: behind the 16-char salt, any password of
  * 11 chars or fewer verified against any other. */
@@ -3811,6 +4081,14 @@ static void test_auth(void)
     KTEST_ASSERT(n == 3 + 1 + 6 + 16 + 1 + 16 + 8);
     KTEST_ASSERT(strncmp(entry, "bob:$mhng$", 10) == 0);
     KTEST_ASSERT(shadow_format_entry("", "pw", entry) == 0);
+
+    /* A new password must not move a user: their place is their uid. */
+    char file[64];
+    KTEST_ASSERT(shadow_put_entry("root:a:\nbob:b:\nal:c:", "bob", "bob:NEW:\n", file, sizeof(file)) == 22);
+    KTEST_ASSERT(strcmp(file, "root:a:\nbob:NEW:\nal:c:") == 0);
+    KTEST_ASSERT(shadow_put_entry("root:a:\nal:c:", "bo", "bo:x:\n", file, sizeof(file)) == 20);
+    KTEST_ASSERT(strcmp(file, "root:a:\nal:c:\nbo:x:\n") == 0);
+    KTEST_ASSERT(shadow_put_entry("root:a:\nal:c:\n", "bo", "bo:x:\n", file, 20) == 0);
 
     /* The live CD ships user/user and root/root (iso.sh). */
     if (!vfs_rootfs_is_disk() && shadow_user_exists("user")) {
@@ -3847,6 +4125,10 @@ int ktest_run_all(void)
     total_fail += ktest_fail_count;
 
     test_auth();
+    total_pass += ktest_pass_count;
+    total_fail += ktest_fail_count;
+
+    test_sound();
     total_pass += ktest_pass_count;
     total_fail += ktest_fail_count;
 
@@ -3964,6 +4246,14 @@ int ktest_run_all(void)
     total_fail += ktest_fail_count;
 
     test_preempt();
+    total_pass += ktest_pass_count;
+    total_fail += ktest_fail_count;
+
+    test_kill_lock_holder();
+    total_pass += ktest_pass_count;
+    total_fail += ktest_fail_count;
+
+    test_disk_sharing();
     total_pass += ktest_pass_count;
     total_fail += ktest_fail_count;
 
@@ -4133,6 +4423,7 @@ void ktest_bg_task(void)
     RUN(test_fd_table);
     RUN(test_signal);
     RUN(test_preempt);
+    RUN(test_kill_lock_holder);
     RUN(test_gdt);
     RUN(test_ring3_prereqs);
     RUN(test_idt);

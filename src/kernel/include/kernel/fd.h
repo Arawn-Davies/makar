@@ -21,11 +21,14 @@
  * when the
  * `dirty` bit is set.  The path the fd was opened against is kept inline
  * on the slot so close-flush can name the destination without a second
- * lookup; the open_file_t refactor that would deduplicate this lives on
- * the slice list for pipe(2)/dup(2).
+ * lookup.
+ *
+ * A slot points at an fd_entry_t, which plays the part of Linux's open file
+ * description: dup() and fork() share it, so the offset, the buffer and the
+ * socket behind it exist once and are released by the last close.
  */
 
-#define TASK_MAX_FDS  16
+#define TASK_MAX_FDS  64
 
 typedef enum {
     FD_KIND_NONE       = 0,   /* slot is free                              */
@@ -36,8 +39,10 @@ typedef enum {
     FD_KIND_FILE       = 5,   /* opened VFS file (eagerly buffered)        */
     FD_KIND_BLOCKDEV   = 6,   /* /dev block device (no buffer; sector I/O) */
     FD_KIND_PIPE       = 7,   /* SYS_PIPE end -- shared ring (refcounted)  */
-    FD_KIND_SOCKET     = 8,   /* TCP socket (kernel/socket.h); read/write/  */
-                              /* close route to ksock_recv/_send/_close     */
+    FD_KIND_SOCKET     = 8,   /* TCP or UDP socket (kernel/socket.h)        */
+    FD_KIND_DIR        = 9,   /* directory: path + pos (next entry)        */
+    FD_KIND_PTY        = 10,  /* one end of a pseudo-terminal (kernel/pty.h) */
+    FD_KIND_SOUND      = 11,  /* /dev/dsp or /dev/mixer (kernel/sound.h)   */
 } fd_kind_t;
 
 /* Pipe ring shared by a reader fd + writer fd.  Allocated by SYS_PIPE;
@@ -51,9 +56,6 @@ typedef struct pipe_ring {
     uint32_t tail;       /* read cursor (consumer)                    */
     int      refcount_r; /* live reader fds pointing at this ring     */
     int      refcount_w; /* live writer fds pointing at this ring     */
-    uint16_t cols, rows; /* pty window size (SYS_PTY_WINSIZE); 0 = unset.
-                          * A GUI terminal (mxterm) publishes its grid size here
-                          * so its piped child's SYS_TERM_SIZE reports it. */
 } pipe_ring_t;
 
 /* Per-fd flag bits, mirrored from Linux fcntl O_NONBLOCK.  Stored in
@@ -62,18 +64,20 @@ typedef struct pipe_ring {
  * keyboard ring is empty. */
 #define FD_FLAG_NONBLOCK  0x800u
 
-typedef struct {
+typedef struct fd_entry {
     fd_kind_t kind;
+    int       refs;     /* references beyond the first; 0 = sole owner */
     /* file-kind state (zero/NULL for other kinds) */
     uint8_t  *data;     /* kmalloc'd buffer, owned by this slot      */
     uint32_t  size;     /* logical EOF in data (also device size for BLOCKDEV) */
     uint32_t  capacity; /* FILE: bytes allocated in *data; size <= capacity */
     uint32_t  pos;      /* current read/seek position                 */
     uint32_t  flags;    /* FD_FLAG_*; per-fd modes (e.g. O_NONBLOCK)  */
-    int       dev_node; /* FD_KIND_BLOCKDEV: devfs node index         */
+    int       dev_node; /* BLOCKDEV: devfs node; SOUND: stream, -1 = mixer */
     int       sock_id;  /* FD_KIND_SOCKET: ksock pool index           */
     uint8_t   dirty;    /* FILE: data differs from on-disk; flush on close */
     uint8_t   writable; /* FILE: opened with O_WRONLY or O_RDWR        */
+    uint8_t   flushing; /* FILE: a write-back is running; writers wait    */
     uint8_t   append;   /* FILE: O_APPEND -- force pos = size before write */
     uint8_t   lazy;     /* FILE: read-only, demand-streamed via the page cache
                          * (data == NULL; reads served by path+size+pos)   */
@@ -83,10 +87,13 @@ typedef struct {
      * which side this fd is on (drives refcount bumps + EOF semantics). */
     pipe_ring_t *pipe;
     uint8_t      pipe_is_writer;
+    uint8_t      pty_is_master;
+    int          pty;            /* FD_KIND_PTY: index */
 } fd_entry_t;
 
 typedef struct fd_table {
-    fd_entry_t slots[TASK_MAX_FDS];
+    fd_entry_t *slots[TASK_MAX_FDS];     /* NULL or kind NONE = free */
+    uint8_t     cloexec[TASK_MAX_FDS];   /* FD_CLOEXEC, per descriptor */
 } fd_table_t;
 
 /*
@@ -102,18 +109,18 @@ fd_table_t *fd_table_create_default(void);
 void fd_table_destroy(fd_table_t *tbl);
 
 /*
- * fd_table_clone -- deep-copy a table for fork().  Each FILE-kind slot's
- * data buffer is kmalloc'd separately so parent and child have independent
- * seek/write state.  This diverges from POSIX (which shares one open-file
- * description across forks); a refactor to refcounted open_file_t is on
- * the slice list for pipe(2)/dup(2).  Returns NULL on OOM (and unwinds
- * any partially-cloned slots).
+ * fd_table_clone -- the child's table for fork().  Files, block devices and
+ * sockets are shared with the parent.  Terminal and pipe entries are copied
+ * (pipe ends are reference counted in the ring) so that a child switching its
+ * stdin to O_NONBLOCK does not leave the shell's stdin that way.  Returns NULL
+ * on OOM.
  */
 fd_table_t *fd_table_clone(const fd_table_t *src);
 
 /*
- * fd_alloc -- return the lowest free fd index, or -1 if the table is full.
- * The slot is left as FD_KIND_NONE; caller fills in kind/data/size/pos.
+ * fd_alloc -- return the lowest free fd, or -1 if the table is full or memory
+ * is short.  Its slot holds a zeroed entry of kind NONE, which stays free until
+ * the caller sets a kind.
  */
 int fd_alloc(fd_table_t *tbl);
 
@@ -128,6 +135,33 @@ fd_entry_t *fd_get(fd_table_t *tbl, int fd);
  */
 int fd_close(fd_table_t *tbl, int fd);
 
+/* Share oldfd's entry with the lowest free fd >= minfd (dup, F_DUPFD), or with
+ * newfd after closing it (dup2).  Return the fd, or -1. */
+int fd_dup(fd_table_t *tbl, int oldfd, int minfd);
+int fd_dup2(fd_table_t *tbl, int oldfd, int newfd);
+
+/* What the fd is ready for, as poll(2) event bits. */
+#define FD_POLLIN    0x001
+#define FD_POLLOUT   0x004
+#define FD_POLLERR   0x008
+#define FD_POLLHUP   0x010
+#define FD_POLLNVAL  0x020
+int fd_poll(const fd_entry_t *e);
+
+/* Resize a writable, buffered file; growth reads as zeros.  0, or -1 if it is
+ * too large. */
+int fd_truncate(fd_entry_t *e, uint32_t size);
+
+/* Write a dirty file back now.  0, or -1 for a bad fd or a failed write. */
+int fd_sync(fd_entry_t *e);
+
+/* execve: close every descriptor marked FD_CLOEXEC. */
+void fd_close_on_exec(fd_table_t *tbl);
+
+/* A task was killed from the scheduler, where nothing may block.  Drop its pipe
+ * and pty ends now so the other side sees EOF; the rest waits for fd_table_destroy. */
+void fd_table_hangup(fd_table_t *tbl);
+
 /* ------------------------------------------------------------------------
  * Generic in-kernel terminal I/O on the *calling task's* standard streams.
  *
@@ -139,6 +173,10 @@ int fd_close(fd_table_t *tbl, int fd);
  * on any particular consumer.
  * ------------------------------------------------------------------------ */
 
+/* True if output on `e` goes to a terminal emulator that understands escape
+ * sequences rather than to a text VT: a pty slave, or a pipe. */
+int fd_is_remote_terminal(const fd_entry_t *e);
+
 /* Write to fd 1.  Returns bytes written, or -1 if it has no usable stdout. */
 long kfd_stdout_write(const char *buf, unsigned int len);
 
@@ -146,7 +184,7 @@ long kfd_stdout_write(const char *buf, unsigned int len);
  * else keyboard_getchar().  Returns 0-255, or -1 on EOF. */
 int kfd_stdin_getbyte(void);
 
-/* Terminal size: the pty winsize when stdout is a pipe, else the VESA TTY
+/* Terminal size: the window size when stdout is a pty, else the VESA TTY
  * usable area, else 80x25. */
 void kfd_term_size(unsigned int *cols, unsigned int *rows);
 

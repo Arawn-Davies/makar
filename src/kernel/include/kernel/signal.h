@@ -21,8 +21,9 @@ typedef void (*sig_handler_t)(int signo);
 #define SIG_DFL  ((sig_handler_t)0)
 #define SIG_IGN  ((sig_handler_t)1)
 
-/* Forward declaration to avoid pulling task.h into every signal user. */
+/* Forward declarations to avoid pulling task.h into every signal user. */
 struct task;
+struct registers;
 
 /* sig_task_init - reset a task's signal state to defaults.
  *
@@ -67,6 +68,39 @@ int sig_set_handler(struct task *t, int signo, sig_handler_t handler);
  * range-check signo themselves first. */
 sig_handler_t sig_get_handler(struct task *t, int signo);
 
+/* rt_sigaction's struct, as the kernel sees it.  Only signals 1-31 exist here,
+ * so mask[1] is ignored. */
+typedef struct {
+    uint32_t handler, flags, restorer;
+    uint32_t mask[2];
+} ksigaction_t;
+
+#define SA_SIGINFO   0x00000004u
+#define SA_RESTART   0x10000000u
+#define SA_NODEFER   0x40000000u
+#define SA_RESETHAND 0x80000000u
+
+/* Install *act (if not NULL) and report the previous action in *old (if not
+ * NULL).  Returns 0, or -1 for a signal that can't be caught. */
+int sig_action(struct task *t, int signo, const ksigaction_t *act, ksigaction_t *old);
+
+/* fork: the child takes over the parent's actions and mask. */
+void sig_task_fork(struct task *child, struct task *parent);
+
+/* True if the calling task has a signal waiting for one of its handlers.  A
+ * blocking syscall then gives up with one of these: -ERESTARTSYS runs again
+ * after the handler if it was installed with SA_RESTART, else becomes -EINTR. */
+int sig_interrupted(void);
+#define EINTR_RET      (-4)
+#define ERESTARTSYS_RET (-512)
+
+/* Resolve a syscall that returned ERESTARTSYS_RET; `nr` is its number. */
+void sig_syscall_exit(struct registers *regs, uint32_t nr);
+
+/* Raise SIGALRM after `ticks` PIT ticks (0 = cancel), then every `interval`
+ * ticks if that is non-zero.  Returns the ticks that were left. */
+uint32_t sig_set_alarm(struct task *t, uint32_t ticks, uint32_t interval);
+
 /* sig_check_and_clear - test and clear a pending signal on the calling
  * task.  Returns 1 if the bit was set (and clears it), 0 otherwise.
  * Useful for tasks that want to react to a signal without exposing
@@ -100,7 +134,9 @@ int sig_default_terminates(int signo);
  * pointing at ret_addr and reads signo at [esp+4] (cdecl). */
 typedef struct sigframe {
     uint32_t ret_addr;        /* points at trampoline[0] below          */
-    uint32_t signo;           /* handler's first arg                    */
+    uint32_t signo;           /* handler's arguments; the last two are  */
+    uint32_t info;            /* meaningful with SA_SIGINFO             */
+    uint32_t uctx;
     uint32_t saved_eip;
     uint32_t saved_cs;
     uint32_t saved_eflags;
@@ -115,10 +151,12 @@ typedef struct sigframe {
     uint32_t saved_ebp;
     uint32_t saved_ds;
     uint32_t magic;           /* SIGFRAME_MAGIC                         */
+    uint32_t saved_mask;
     uint8_t  trampoline[8];   /* movl $SYS_SIGRETURN,%eax; int $0x80    */
+    uint32_t siginfo[32];     /* siginfo_t: signo, errno, code, ...     */
+    uint32_t ucontext[59];    /* ucontext_t up to uc_sigmask, read-only */
+    uint8_t  fpu[512];        /* fxsave image                           */
 } sigframe_t;
-
-struct registers;
 
 /* True if a sigframe at `base` lies wholly inside the user stack. */
 int sig_frame_in_stack(uint32_t base);
@@ -127,6 +165,9 @@ int sig_frame_in_stack(uint32_t base);
  * user-writable, so privileged EFLAGS bits and the segment selectors are
  * forced to safe values rather than copied. */
 void sig_restore_frame(struct registers *regs, const sigframe_t *sf);
+
+/* The whole of sigreturn: registers, signal mask and FPU state. */
+void sig_return(struct registers *regs, const sigframe_t *sf);
 
 /* Called from isr.c at the end of every interrupt dispatch.  No-op
  * unless the interrupted frame is ring 3, the calling task has an

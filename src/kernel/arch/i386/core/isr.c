@@ -5,6 +5,7 @@
 //
 
 #include <kernel/system.h>
+#include <kernel/random.h>
 #include <kernel/isr.h>
 #include <kernel/tty.h>
 #include <kernel/serial.h>
@@ -78,6 +79,8 @@ void isr_handler(registers_t *regs)
 // This gets called from our ASM interrupt handler stub.
 void irq_handler(registers_t *regs)
 {
+	random_stir(regs->int_no);
+
 	if(interrupt_handlers[regs->int_no] != 0)
 	{
 		isr_t handler = interrupt_handlers[regs->int_no];

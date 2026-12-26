@@ -1,0 +1,29 @@
+GCC target i686-makar-linux-musl: Makar speaks the Linux i386 ABI, so it is the
+linux-musl target with __makar__ defined and executables linked above the low
+256 MiB, which the kernel reserves.
+
+--- a/gcc/config.gcc
++++ b/gcc/config.gcc
+@@ -2024,5 +2024,10 @@
+ 		else
+ 			tm_file="${tm_file} i386/gnu-user-common.h i386/gnu-user.h i386/linux-common.h i386/linux.h"
+ 		fi
++		case ${target} in
++		*-makar-*)
++			tm_file="${tm_file} i386/makar.h"
++			;;
++		esac
+ 		;;
+ 	i[34567]86-*-kfreebsd*-gnu)
+--- /dev/null
++++ b/gcc/config/i386/makar.h
+@@ -0,0 +1,9 @@
++/* Definitions for Makar OS (i386, Linux syscall ABI, musl).  */
++
++#undef CPP_SPEC
++#define CPP_SPEC "-D__makar__ %{posix:-D_POSIX_SOURCE} %{pthread:-D_REENTRANT}"
++
++/* Makar maps 0-256 MiB for the kernel, so the usual 0x08048000 is unusable.  */
++#undef LINK_SPEC
++#define LINK_SPEC GNU_USER_TARGET_LINK_SPEC \
++  " %{!shared:%{!pie:%{!static-pie:%{!r:-Ttext-segment=0x40000000}}}}"

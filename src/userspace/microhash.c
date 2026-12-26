@@ -33,17 +33,24 @@ static void write_hex16(u64 h)
 
 /* ---------- stdin reader ---------- */
 
-static u8 s_buf[65536];
+/* The hash wants all its input at once, so keep it on the heap. */
+static u8 *s_buf;
 static usize s_buf_len;
 
-static void read_stdin(void)
+static int read_stdin(void)
 {
-    s_buf_len = 0;
+    usize cap = 0;
     long n;
-    while (s_buf_len < sizeof(s_buf) &&
-           (n = sys_read(0, (char *)s_buf + s_buf_len,
-                         sizeof(s_buf) - s_buf_len)) > 0)
+    s_buf = (u8 *)sys_brk((void *)0);
+    for (;;) {
+        if (s_buf_len == cap) {
+            cap += 65536;
+            if (sys_brk(s_buf + cap) != (long)(s_buf + cap)) return -1;
+        }
+        n = sys_read(0, (char *)s_buf + s_buf_len, cap - s_buf_len);
+        if (n <= 0) return (int)n;
         s_buf_len += (usize)n;
+    }
 }
 
 /* ---------- main ---------- */
@@ -52,7 +59,10 @@ int main(int argc, char **argv)
 {
     if (argc < 2) {
         /* stdin mode */
-        read_stdin();
+        if (read_stdin() != 0) {
+            sys_write(2, "microhash: cannot read input\n", 29);
+            return 1;
+        }
         write_hex16(microhash_ng(s_buf, s_buf_len));
         write_str("  -\n");
     } else {

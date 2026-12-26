@@ -5,23 +5,14 @@
  * tmpfs.h - in-RAM writable /tmp directory.
  *
  * /tmp is a scratch ramdisk for programs that need a writable filesystem
- * without first having to mkfs+mount a real disk.  Cousins of logfs:
- * same flat namespace, heap-backed file records created on first write,
- * but with OVERWRITE semantics instead of logfs's append-only ring.
- * There is no fixed file-table limit; available kernel heap is the real
- * limit, with a per-file guard to keep one write from consuming all RAM.
- * That makes it suitable as a tcc(1) output sink: a successive
- * sys_open(O_TRUNC) + sys_write loop replaces the file rather than
- * tacking on the end of the previous run.
+ * without first having to mkfs+mount a real disk.  Records are heap-backed,
+ * created on first write, and a write replaces the whole file.  There is no
+ * fixed table; the kernel heap is the limit, with a per-file guard to keep one
+ * write from consuming all RAM.
  *
- * Paths passed in are tmpfs-relative and always start with '/':
- * "/" is the directory itself, "/<name>" a specific file.  Sub-paths
- * like "/foo/bar.o" are accepted: tmpfs stores the entire path past
- * the leading '/' as a single flat name, so `/tmp/foo/bar.o` and
- * `/tmp/foo_bar.o` are two distinct files but `/tmp/foo` does not
- * exist as a true directory.  `tmpfs_mkdir` is a no-op success that
- * exists so scripts which `mkdir /tmp/sub` before writing files into
- * it don't see a spurious failure.
+ * Paths passed in are tmpfs-relative and always start with '/': "/" is the
+ * mount itself.  A file or directory can only be made in a directory that
+ * exists.
  */
 
 #include <kernel/types.h>
@@ -46,26 +37,31 @@ long tmpfs_read(int ns, const char *path, void *buf, uint32_t bufsz, uint32_t *o
  * OOM.  Unlike logfs_write this overwrites - there is no ring. */
 long tmpfs_write(int ns, const char *path, const void *buf, uint32_t len);
 
-/* 1 if "/<name>" is an existing tmpfs file, else 0. */
+/* 1 if the path is an existing file, else 0. */
 int  tmpfs_file_exists(int ns, const char *path);
 
-/* List the tmpfs directory (path "/") to the terminal. */
+/* 1 if the path is an existing directory, else 0. */
+int  tmpfs_is_dir(int ns, const char *path);
+
+/* List a directory to the terminal. */
 int  tmpfs_ls(int ns, const char *path);
 
-/* Tab-completion enumeration of tmpfs entries. */
+/* The entries of a directory that start with `prefix`; -1 if it is not one. */
 int  tmpfs_complete(int ns, const char *dir, const char *prefix,
                     fat32_complete_cb_t cb, void *ctx);
 
-/* Return the current size of "/<name>", or -1 if absent. */
+/* The size of a file, or -1 if there is none. */
 long tmpfs_size(int ns, const char *path);
 
-/* Remove "/<name>".  Returns 0 on success, -1 if absent. */
+/* Remove a file, or an empty directory.  0 on success, else -1. */
 int  tmpfs_delete(int ns, const char *path);
+int  tmpfs_rmdir(int ns, const char *path);
 
-/* No-op success: tmpfs has a flat namespace, so "creating" a directory
- * is implicit -- the namespace it spans appears the moment a file
- * underneath it is written.  Returns 0 for any non-empty path so
- * scripts that mkdir before writing don't see a spurious error. */
+/* Rename a file, replacing any file already there, or a directory with all that
+ * is in it.  0 on success, else -1. */
+int  tmpfs_rename(int ns, const char *from, const char *to);
+
+/* 0 on success, -1 if the path exists or its parent does not. */
 int  tmpfs_mkdir(int ns, const char *path);
 
 #endif /* _KERNEL_TMPFS_H */

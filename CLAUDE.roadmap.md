@@ -87,6 +87,10 @@ files, editor, tasks, doom are client `.elf`s over IPC + shared surfaces; see
 > in-OS (`tcc.elf` is the seed), and carry it far enough to reach **x86_64**
 > (the 64-bit port below is the destination this unlocks).
 
+**Shipped (T65):** `i686-makar-gcc` with musl, see `toolchain/README.md`. It
+targets `i686-makar-linux-musl` instead of patching a new OS name into every
+package. The checklist below is only needed for a bare `i686-makar` target.
+
 Per the OSDev wiki (https://wiki.osdev.org/OS_Specific_Toolchain and
 https://wiki.osdev.org/Creating_an_Operating_System — both 403 to automated
 fetches, read in a browser). Today the build uses a generic `i686-elf` cross-
@@ -206,17 +210,10 @@ only) so `test_tcc_rebuild_sh` is unaffected.
 
 The long-term goal is a self-hosting userspace. Prerequisites and approach:
 
-1. **musl libc** (preferred over glibc or uClibc for size):
-   - Needs: `mmap`/`munmap`, `brk`/`sbrk`, `read`/`write`/`open`/`close`/`stat`, `fork`/`exec`/`wait` (or at minimum `posix_spawn`), `getpid`, signals.
-   - Current blocker: no `fork` - Makar has cooperative tasks, not POSIX processes. Either implement `fork` (requires COW page tables) or target a no-fork musl config (`musl` + `MUSL_NO_FORK` equivalent).
-   - Recommended path: add `SYS_OPEN`, `SYS_CLOSE`, `SYS_READ` (file), `SYS_WRITE` (file), `SYS_STAT`, `SYS_LSEEK` first, then `SYS_BRK` (heap extension), then `SYS_MMAP` (anonymous), then attempt musl.
+1. **musl libc**: shipped, see `toolchain/README.md`.
 
-2. **uClibc-ng** (lighter than musl, targets embedded - no fork required for static linking):
-   - Still needs the file-I/O syscall set above plus `SYS_GETPID`, `SYS_UNAME`.
-   - Static-link userspace apps against uClibc-ng for a known-good libc without porting musl's threading.
-
-3. **bash / dash**:
-   - Requires a working libc (musl or uClibc), `fork`+`exec`, file descriptors (stdin/stdout/stderr as VFS fds), `tcgetattr`/`tcsetattr` (terminal), `getenv`/`setenv`, `opendir`/`readdir`.
+2. **bash / dash**:
+   - Terminal control (`tcgetattr`/`tcsetattr`, ptys) is in place.
    - **dash** (POSIX sh, ~150 KiB) is more tractable than bash (~1 MiB) as a first shell port.
    - Near-term stand-in: extend the existing Makar shell with more builtins (pipes, redirection, variables) rather than porting dash immediately.
 
@@ -248,7 +245,7 @@ Plan:
 1. **SHA-256** — port from Medli `SHA256.cs` (261 lines C#) to freestanding C.  No salt yet, just `sha256_hex(input, out[65])`.
 2. **`/etc/shadow` + `/etc/passwd`** — subset of Linux format.  `shadow_verify(user, pass)` reads `/etc/shadow`, extracts `$6$<salt>$<hash>`, re-hashes input with salt, compares.  `shadow_set_password` generates 16-char salt from PIT ticks + RTC entropy.
 3. **Login screen** — `login_screen()` in `login.c`: full-screen white-on-blue prompt; masked password input; max 3 attempts.  Triggered when `sh.elf --login` receives `exit`/Ctrl-D (replace the current "cannot exit" message).
-4. **`task_t` uid/gid fields** — add `uint16_t uid, gid` to `task_t`; populate on login; `task_is_admin()` checks `uid == 0`.
+4. **uid/gid** — done: `task_t.cred`, `proc/cred.c`, see `docs/kernel/auth.md`. Console and GUI logins still run as root.
 5. **`sudo` builtin** — in `sh.elf`: `sudo <cmd>` prompts for password, re-checks `shadow_verify`, forks child with uid=0.  Kernel side: `SYS_SETUID(23)` restricted to uid=0 or shadow-verified callers.
 6. **`/etc/passwd` + `/home/<user>`** — `vfs_ensure_user_dirs()` creates standard home dirs; `adduser`/`deluser` shell commands.
 
@@ -293,8 +290,7 @@ See `SURVEY.md` for complete inventory of shell commands, userspace apps, VFS/FA
 2. **`SYS_GETCWD`** - ✅ shipped (215). `SYS_READDIR` still needed for streaming `ls` (the current `SYS_LS_DIR` returns a pre-rendered text blob).
 
 ### Libc / toolchain
-3. **musl static link** - once the fd table and `SYS_BRK` exist, a musl static binary compiles with the existing i686-elf cross-compiler. See `docs/userland-libc.md` for the step-by-step.
-4. **uClibc-ng** as a lighter fallback if musl proves difficult without `fork`.
+3. **musl**: shipped, see `toolchain/README.md`.
 
 ### In-kernel compiler
 5. **TCC (Tiny C Compiler)** - ~200 KiB, compiles C to ELF in memory, writes output via `vfs_write_file`. No `fork` needed. Enables write-compile-run on bare metal, CP/M-style.

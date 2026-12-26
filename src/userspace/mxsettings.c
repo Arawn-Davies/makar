@@ -12,6 +12,7 @@
 #include "gui_gfx.h"
 #include "gui_ui.h"
 #include "makx.h"
+#include "gui_mixer.h"
 #include "gui_browser.h"
 #include "mxrc.h"
 #include "time.h"
@@ -34,10 +35,10 @@ static char *u2s(unsigned v,char *o){char t[12];int i=0;if(!v)t[i++]='0';while(v
 /* zero-padded 2-digit into d[0..1] */
 static void p2(char *d,int v){ d[0]=(char)('0'+(v/10)%10); d[1]=(char)('0'+v%10); }
 
-enum { CAT_APPEARANCE, CAT_DISPLAY, CAT_STATUSBAR, CAT_NETWORK,
+enum { CAT_APPEARANCE, CAT_DISPLAY, CAT_SOUND, CAT_STATUSBAR, CAT_NETWORK,
        CAT_DATETIME, CAT_AUTOSTART, CAT_N };
 static const char *const CATS[CAT_N] = {
-    "Appearance", "Display", "Status Bar", "Network", "Date & Time", "Autostart",
+    "Appearance", "Display", "Sound", "Status Bar", "Network", "Date & Time", "Autostart",
 };
 
 static mx_conn *g_c;            /* the connection (panels send WM messages)  */
@@ -124,11 +125,30 @@ static void panel_display(ui_ctx *u, gfx_surface *s, int cx, int cy, int cw, int
     }
 }
 
+/* ---- Sound: volume of everything and of each program -------------------- */
+static void panel_sound(ui_ctx *u, gfx_surface *s, int cx, int cy, int cw, int ch)
+{
+    (void)ch;
+    int y = section(s, cx, cy, "VOLUME"), v, m;
+    mixer_panel(u, s, cx, y, cw < 420 ? cw : 420);
+    y += mixer_height() + 8;
+    if (mixer_get(&v, &m) == 0 && ui_button(u, s, cx, y, 160, 28, "Play a test tone")) {
+        int pid = sys_fork();
+        if (pid == 0) {
+            char *const av[] = { "play.elf", "-t", 0 };
+            sys_execve("/apps/play.elf", av, (char *const *)0);
+            sys_exit(127);
+        }
+    }
+    int st;
+    while (sys_wait4(-1, &st, WNOHANG) > 0) { }
+}
+
 /* ---- Status Bar: dock tray widget visibility ---------------------------- */
-#define N_TRAY 6
+#define N_TRAY 7
 static const struct { const char *key, *label; } TRAY[N_TRAY] = {
     {"TrayClock","Clock"},{"TrayDate","Date"},{"TrayNet","Network"},
-    {"TrayCpu","CPU"},{"TrayRam","RAM"},{"TrayGpu","GPU"},
+    {"TrayCpu","CPU"},{"TrayRam","RAM"},{"TrayGpu","GPU"},{"TraySound","Sound"},
 };
 static int  t_val[N_TRAY], t_init=0;
 static void panel_statusbar(ui_ctx *u, gfx_surface *s, int cx, int cy, int cw, int ch)
@@ -300,6 +320,7 @@ static void draw_panel(int cat, ui_ctx *u, gfx_surface *s, int cx, int cy, int c
     switch (cat) {
     case CAT_APPEARANCE: panel_appearance(u,s,cx,cy,cw,ch); break;
     case CAT_DISPLAY:    panel_display   (u,s,cx,cy,cw,ch); break;
+    case CAT_SOUND:      panel_sound     (u,s,cx,cy,cw,ch); break;
     case CAT_STATUSBAR:  panel_statusbar (u,s,cx,cy,cw,ch); break;
     case CAT_NETWORK:    panel_network   (u,s,cx,cy,cw,ch); break;
     case CAT_DATETIME:   panel_datetime  (u,s,cx,cy,cw,ch); break;
@@ -343,7 +364,7 @@ int main(int argc, char **argv)
         draw_panel(sel,&u,s,cx,cy+26,cw,s->h-(cy+26)-10);
 
         ui_gate_end(&u,&g);
-        static const char *al[]={"Makar Settings (mxsettings)","(c) 2026 Arawn Davies  --  MIT","","Centralised desktop settings: appearance, display, status bar,","network, date & time, autostart.","Part of Makar OS."};
+        static const char *al[]={"Makar Settings (mxsettings)","(c) 2026 Arawn Davies  --  MIT","","Centralised desktop settings: appearance, display, sound, status bar,","network, date & time, autostart.","Part of Makar OS."};
         ui_appbar(&u,s,"mxsettings",al,6,0,0,&g_menu,&g_about,&g_quit);
         mx_present(&c);
         sys_yield();

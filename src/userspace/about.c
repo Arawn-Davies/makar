@@ -5,7 +5,7 @@
  * that works identically in the classic text console and the GUI terminal
  * (it only writes stdout, which the terminal bridges).  Reads the synthetic
  * /proc files the kernel already renders -- platform (hypervisor), CPU brand,
- * bound GPU/NIC drivers, and memory -- so it stays a thin formatter with no
+ * GPU/NIC/sound drivers, memory, and every device with its driver -- so it stays a thin formatter with no
  * privileged syscalls of its own.
  */
 
@@ -36,5 +36,7 @@ int main(int argc, char **argv)
     cat("/proc/cpuinfo");
     put_s("\n--- Memory ---\n");
     cat("/proc/meminfo");
+    put_s("\n--- Devices and drivers ---\n");
+    cat("/proc/hardware");
     return 0;
 }

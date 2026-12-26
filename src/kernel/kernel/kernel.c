@@ -9,6 +9,7 @@
 #include <kernel/vm.h>
 #include <kernel/serial.h>
 #include <kernel/timer.h>
+#include <kernel/random.h>
 #include <kernel/system.h>
 #include <kernel/debug.h>
 #include <kernel/multiboot.h>
@@ -29,6 +30,7 @@
 #include <kernel/syscall.h>
 #include <kernel/acpi.h>
 #include <kernel/pci.h>
+#include <kernel/sound.h>
 void usb_init(void);   /* arch/i386/drivers/usb/usb.h (not on the kernel inc path) */
 #include <kernel/net_drivers.h>
 #include <kernel/net_lwip.h>
@@ -184,7 +186,7 @@ void statusbar_entry(void)
 	                   ? "/mnt/cdrom/apps/statusbar.elf"
 	                   : "/apps/statusbar.elf";
 	const char *argv[2] = { "statusbar", NULL };
-	elf_exec(path, 1, argv);
+	elf_exec(path, 1, argv, NULL);
 	/* exec failed (missing/broken ELF): idle harmlessly, no status bar. */
 	for (;;)
 		task_yield();
@@ -572,6 +574,7 @@ void kernel_main(uint32_t magic, multiboot2_info_t *mbi)
 	t_writestring("Initializing IDE controller");
 	kprint_ok();
 	ide_init();
+	random_init();
 	KLOG("ide: ATA PIO scan complete\n");
 
 	t_writestring("Scanning PCI bus");
@@ -581,6 +584,8 @@ void kernel_main(uint32_t magic, multiboot2_info_t *mbi)
 	rtl8139_register();
 	e1000_register();
 	pcnet_register();
+	ac97_register();
+	hda_register();
 	pci_init();
 	pci_probe_all();   /* bind registered drivers to scanned devices */
 	KLOG("pci: bus scan complete\n");

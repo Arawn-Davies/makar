@@ -42,7 +42,8 @@ comes up — to choose a mode:
   bootloader-provided LFB (Limine) is adopted as a text console without binding
   the accelerated driver.
 - **Hardware info** (`hwspecs`): one-shot — prints the machine's specs (the
-  `/proc/{uname,cpuinfo,meminfo}` the `about` command reads), waits for a key,
+  `/proc/{uname,cpuinfo,meminfo}` the `about` command reads, without its device
+  list, which would not fit), waits for a key,
   reboots.
 - **Rescue** (`shell=rescue`) and **Serial console** (`console=ttyS0`) as before.
 
@@ -368,7 +369,11 @@ demand-fault-in — no longer blocks every other task until it yields.
 The shared mutable kernel state this exposes is each protected by a `cli` lock:
 the kernel heap, the PMM buddy lists, the task pool (`task_create`/`task_fork`),
 the recursive FS disk big-lock, the page cache, and the lwIP net big-lock (lwIP
-is NO_SYS / non-reentrant). `schedule()` and `task_exit` already `irq_save`.
+is NO_SYS / non-reentrant). The file systems read through shared sector buffers,
+so any call into ext2, FAT32 or ISO9660 needs `vfs_fs_lock()` around it, even
+one that only looks a file up. Every lock that others wait for by yielding (disk,
+IDE, network, `execve`) counts itself in `task_t.locks_held`; a fatal signal
+waits until that is 0, since a dead task never unlocks. `schedule()` and `task_exit` already `irq_save`.
 Beyond those, a section that must stay atomic without masking interrupts calls
 `preempt_disable()`/`preempt_enable()`, a counter the timer consults
 (`sched_can_preempt()`) before yielding. Residual *non-corruption* glitches
@@ -549,8 +554,8 @@ PIO remains the fallback when no DMA-capable controller is found.
 The full table lives at `src/kernel/include/kernel/syscall.h`. Numbers 1..49
 match Linux/i386 exactly (EXIT, READ, WRITE, OPEN, CLOSE, LSEEK, KILL, BRK,
 SIGNAL, FCNTL...). 100, 158, 200–218 are Makar-only extensions for terminal
-ops, signal returns, the pixel framebuffer API (`SYS_DRAW_LINE` 217,
-`SYS_CARET_STYLE` 218), and `SYS_GETCWD`. `OPEN`/`READ`/`WRITE`/`LSEEK`
+ops, signal returns, the pixel framebuffer API (`SYS_DRAW_LINE` 1217,
+`SYS_CARET_STYLE` 1218), and `SYS_GETCWD`. `OPEN`/`READ`/`WRITE`/`LSEEK`
 also drive `/dev` block devices: a `/dev` node opens as `FD_KIND_BLOCKDEV`
 (no eager buffer) and read/write/seek do byte-addressed sector I/O.
 
@@ -617,7 +622,7 @@ per-CPU timers (irrelevant pre-SMP) and per-IRQ programmable priorities
 
 This section used to be speculative ("the road to fork()"); slices 15 and 16
 shipped the lot.  What follows documents how each piece is implemented today,
-plus what's still missing for a musl/dash port.
+and what programs built with musl need.
 
 ### 11.1 `fork()` via copy-on-write (slice 15)
 
@@ -773,33 +778,28 @@ now shows:
 [forktest] REAPED pid=14 status=42
 ```
 
-### 11.4 Hosted libc and musl state
+### 11.4 Programs that use musl
 
-The fork/exec/wait triad is in, and the branch adds most of the low-level
-pieces a static i386 musl binary expects during process startup:
+Static and dynamic musl programs run. What they need from the kernel beyond
+fork/exec/wait:
 
-- **ELF auxv.** `elf_exec` writes `AT_PAGESZ`, `AT_RANDOM`, and `AT_NULL`
-  after `envp`. Existing Makar crt0 code ignores this, but musl walks it.
-- **Anonymous mmap.** `SYS_MMAP2` maps zero-filled anonymous pages into a
-  per-task bump window starting at `0x90000000`; `SYS_MUNMAP` unmaps ranges.
-  File-backed mmap, `MAP_FIXED`, address reuse, and `mprotect` are still
-  absent.
+- **ELF auxv.** `elf_exec` writes a full Linux auxv after `envp`. Makar's crt0
+  ignores it; musl and its dynamic loader walk it.
+- **mmap.** Anonymous maps come from a per-task window at `0x90000000` and are
+  filled in on first use. File maps, `MAP_FIXED` and `mprotect` are what
+  musl's `ld.so` uses to load `libc.so`.
 - **TLS.** `SYS_SET_THREAD_AREA` programs GDT slot 6 and loads `%gs = 0x33`.
-  The scheduler stores TLS descriptor fields in `task_t` and restores the
-  shared GDT TLS slot for TLS-active tasks.
-- **FPU state.** The kernel initializes x87/SSE state and saves/restores a
-  512-byte FXSAVE image per task, so hosted floating-point code is no longer
-  a scheduler-corruption hazard.
-- **Startup stubs.** `exit_group`, `set_tid_address`, `rt_sigprocmask`,
-  `ioctl`, and `futex` are present as minimal compatibility paths.
-- **POSIX-shaped fd surface.** `pipe`, `dup`, `dup2`, `stat`, `fstat`,
-  `readdir`, `getpid`, and `getppid` are all exposed.
+  The scheduler keeps the descriptor in `task_t` and restores it on a switch.
+- **FPU state.** A 512-byte FXSAVE image per task.
+- **Linux calls.** `proc/syscall_linux.c`; see [`syscalls.md`](syscalls.md).
+- **`/bin/sh`.** `system()` and `popen()` run it. It is a copy of `sh.elf`.
 
-The remaining musl work is now empirical rather than architectural: compile a
-static test binary with the toolchain scaffold, run it, and fill the next
-missing syscall or ABI detail it reports. Known likely gaps include `writev`,
-full errno conventions, deeper signal-mask semantics, file-backed mmap, and
-packaging musl itself into the Makar sysroot.
+A signal whose default action ends the program takes effect before the system
+call that raised it returns. musl's `abort()` relies on this: after raising
+`SIGABRT` it runs `hlt`, which would otherwise be reported as `SIGSEGV`.
+
+There are no threads: `futex` never blocks, and `clone` only does what `fork`
+does. Building the programs is covered in `toolchain/README.md`.
 
 ### 11.5 vfork() and posix_spawn() — no longer needed
 
@@ -873,5 +873,4 @@ ktest + in-guest-test coverage.  The boot banner reports `gcc-host` /
   for IDT, GDT, TSS layout; `kernel/fork.c` for the canonical CoW fork
   implementation Makar's `task_fork` is modelled on; `arch/x86/entry/entry_32.S`
   for the kernel-stack frame shape `fork_child_iret` mirrors.
-- musl: `arch/i386/syscall_arch.h` for the syscall shim conventions a future
-  port would slot into.
+- musl: `arch/i386/syscall_arch.h` for how musl issues system calls.

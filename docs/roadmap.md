@@ -41,39 +41,7 @@ The current tree has:
 
 ## Near-Term Priorities
 
-### 1. Static musl smoke binary
-
-Goal: build a tiny static i386 musl ELF on the host toolchain and run it under
-Makar.
-
-Initial target:
-
-```c
-int main(void) { return 42; }
-```
-
-Known substrate already present:
-
-- high user ELF load region
-- auxv
-- anonymous mmap
-- TLS
-- startup syscall stubs
-- FPU state
-
-Likely remaining work:
-
-- verify exact musl entry/startup syscall path
-- implement `writev` if the selected musl build uses it
-- normalize errno conventions needed by libc wrappers
-- package musl headers/libs into an optional sysroot once a binary runs
-
-Success criterion:
-
-- a static musl test app exits with the expected status under Makar
-- the repro and link flags are documented
-
-### 2. Strengthen POSIX wrapper consistency
+### 1. Strengthen POSIX wrapper consistency
 
 The syscall surface is broad enough to run meaningful programs, but return and
 errno behavior is still mixed between old Makar-style `-1` paths and newer
@@ -86,21 +54,19 @@ Work items:
 - add tests for representative failure paths
 - avoid changing kernel ABI casually; fix wrappers first where possible
 
-### 3. Improve terminal compatibility
+### 2. Improve terminal compatibility
 
-Makar currently exposes terminal behavior through Makar-specific syscalls.
-That is fine for native apps but limits portable programs.
+Termios and ptys are in place ([POSIX compatibility](posix.md)).
 
 Possible steps:
 
-- minimal `isatty` behavior beyond `ioctl -> -ENOTTY` if needed
-- termios-shaped stubs for programs that only probe and continue
-- better `/dev/tty*` semantics
-- clearer foreground/background ownership for shell jobs
+- a stopped state for tasks, so Ctrl-Z works
+- foreground and background process groups in the shell
+- a terminfo entry for the console and `mxterm`
 
 Full POSIX job control remains a long-term project.
 
-### 4. Filesystem robustness
+### 3. Filesystem robustness
 
 The installed-system story depends on writable storage being predictable.
 
@@ -112,7 +78,7 @@ Work items:
 - document rootfs election and installed layouts
 - add more tests for write, rename, mkdir, and persistence paths
 
-### 5. Keep test determinism
+### 4. Keep test determinism
 
 The in-guest testing model is now a core project asset.
 
@@ -128,9 +94,9 @@ Rules:
 
 ### Hosted libc and userland
 
-Static musl is the next compatibility milestone. After a minimal binary runs,
-the path becomes demand-driven: run real small programs, fill missing syscalls,
-and keep documenting what was required.
+Programs built with `i686-makar-gcc` and musl run (`toolchain/README.md`). From
+here the path is demand-driven: port real programs, add the calls they need, and
+keep documenting what was required.
 
 Likely targets:
 
@@ -168,16 +134,8 @@ Networking now has a first monolithic lwIP path over `netdev` with virtio-net
 working in the default QEMU slirp setup. `maknetcfg.elf` can show `eth0`, run
 DHCP release/renew, and flush lwIP DNS cache state.
 
-The likely next path is:
-
-1. expose enough lwIP raw/socket-shaped helpers for small userspace tools
-2. add `ping`
-3. add DNS lookup plumbing for user commands
-4. build `wget-lite`
-5. add more virtual NIC backends such as RTL8139, e1000, and PCNet
-
-This should come after the hosted userspace and filesystem paths are less
-volatile.
+Programs have TCP and UDP sockets, as clients and servers. Next: `ping`,
+Unix-domain sockets, and IPv6.
 
 ### Makar and Medli Interop
 

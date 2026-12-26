@@ -41,7 +41,8 @@ echo $?              # last command's exit status (0 on success, 127 unknown)
                      # For `exec <elf>` lines, $? reflects the child's
                      # SYS_EXIT value (low 8 bits) via shell_last_exec_status();
                      # builtins yield $?=0 (no failure-status threading yet).
-env                  # dump the table
+export NAME[=VAL]    # pass a variable to child programs
+env                  # list the exported variables
 unset NAME [...]     # remove vars
 ```
 
@@ -97,7 +98,7 @@ for VAR in WORD1 WORD2 WORD3; do
 done
 ```
 
-Multi-statement lines split on `;` are supported (`if [ X ]; then A; elif [ Y ]; then B; else C; fi` works on a single line).  `# ...` comments terminate the line outside quotes.
+Multi-statement lines split on `;` are supported (`if [ X ]; then A; elif [ Y ]; then B; else C; fi` works on a single line).  A `#` at the start of a word begins a comment, outside quotes.
 
 The parser is line-oriented but can keep enough block state to handle
 multi-line `if`, `while`, and `for` forms. It is designed for deterministic
@@ -119,8 +120,10 @@ The `sh` builtin writes the script's final `$?` to serial as `sh: exit=N` so tes
 | Command | Notes |
 |---|---|
 | `sh PATH` | Run a script file (path on the VFS). |
-| `read VAR` | One line of input → `VAR`. |
-| `env` / `unset` | Variable table dump / remove. |
+| `read VAR` | One line of input → `VAR`. In `sh.elf` also from a file or pipe; it fails at the end. |
+| `kill [-N] PID...` | Send signal `N` (15, terminate). `sh.elf` only. |
+| `whoami` | The user this shell runs as. `sh.elf` only. |
+| `export` / `env` / `unset` | Mark for child programs / list exported / remove. `PATH`, `HOME`, `USER` and `TERM` are exported by default. |
 | `[ ... ]` | Test (also usable interactively). |
 | `sleep N` | Busy-yield N seconds (250 Hz PIT). |
 | `true` / `false` | POSIX status helpers. |

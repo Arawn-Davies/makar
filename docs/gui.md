@@ -92,8 +92,10 @@ Panels:
 - **Display** — ports `mxdisplay`'s logic inline: the `MODES[]` list,
   `sys_fb_info()` for the current mode, `sys_setmode()` to apply, and the same
   15 s **confirm / auto-revert** countdown.
-- **Status Bar** — `ui_toggle` switches for the five `Tray*` prefs
-  (`TrayClock/TrayDate/TrayNet/TrayStats/TrayGpu`). On change it writes the
+- **Sound** — volume, mute, a slider for each program with sound open, and a test
+  tone (`gui_mixer.c`, shared with the tray).
+- **Status Bar** — `ui_toggle` switches for the `Tray*` prefs
+  (`TrayClock/TrayDate/TrayNet/TrayCpu/TrayRam/TrayGpu/TraySound`). On change it writes the
   `~/.mxrc` int **and** sends `MX_RELOAD_PREFS` so the dock re-reads them and
   redraws **immediately** (without it, tray changes would only apply next login).
 - **Network** — live `sys_net_info` status; DHCP **Renew/Release/Flush** via
@@ -204,8 +206,8 @@ The wallpaper path and the **dock tray toggles** live in the per-user `~/.mxrc`
 config, accessed through the shared `mxrc.c` module (`mxrc_get`/`mxrc_set`,
 read-modify-write so multiple writers -- the WM's tray keys and mximg's
 `Wallpaper=` -- coexist). **Right-clicking the dock** opens a small menu to show
-or hide each tray element (Clock / Date / Network / CPU·RAM / GPU); the choice
-persists to `~/.mxrc` (`TrayClock`/`TrayDate`/`TrayNet`/`TrayStats`/`TrayGpu`)
+or hide each tray element (Clock / Date / Network / CPU / RAM / GPU / Sound); the choice
+persists to `~/.mxrc` (`TrayClock`/`TrayDate`/`TrayNet`/`TrayCpu`/`TrayRam`/`TrayGpu`/`TraySound`)
 and is read at WM startup. The **GPU** item shows the active video backend
 (`SYS_VIDEO_NAME` -> `video_active()->name`, e.g. `vbe-1fb` / `svga-ii`) rather
 than a fabricated utilisation figure -- Makar has no GPU-usage metering. DOOM
@@ -243,9 +245,13 @@ copies both with the rest of `/usr`.
   lines; the richer apps add their own Edit/View menus on top.
 - **vt100** (`vt100.{c,h}`) — a standalone ANSI/VT100+ terminal emulator core:
   `vt_init`/`vt_resize`/`vt_putc` drive a colour `vt_cell` grid (cursor, scroll
-  region, SGR colours, ED/EL, IL/DL/ICH/DCH/ECH, alt-screen, UTF-8 → one cell).
+  region, SGR colours, ED/EL, IL/DL/ICH/DCH/ECH, alt-screen). Text is UTF-8;
+  wide characters take two cells and combining marks none.
   Used by `mxterm` (and reusable by a future serial console); freestanding (no
-  libc). The front-end renders the grid via a 16-colour palette → `gfx_char`.
+  libc). The front-end renders the grid in 256 colours with `gfx_glyph`
+  (`gui_glyph.c`, `font8x8_ext.h`): Latin-1, Greek, box drawing, blocks, braille
+  and common symbols. Anything else, such as CJK and most emoji, is an empty box.
+  `mxterm.elf -selftest` checks all this in `gui-smoke`.
   A full-screen scroll pushes the evicted top line into a **scrollback ring**
   (`sb[VT_SCROLLBACK]`, alt-screen excluded) that `mxterm` reads for its
   scrollbar. `mxterm` adds an Edit/Help **menu bar**, a right-click **Copy /
@@ -258,19 +264,18 @@ copies both with the rest of `/usr`.
 The existing TUI apps (`maktop`, `vix`, `cfdisk`, the `install` flow, …) don't
 write bytes; they call the kernel **cell API** (`SYS_PUTCH_AT`, `SYS_SET_CURSOR`,
 `SYS_TTY_CLEAR`, `SYS_TERM_SIZE`) which targets a per-task VT backing grid. A
-process forked by `mxterm` has **no live VT slot** and its stdout is a pipe, so
+process forked by `mxterm` has **no live VT slot** and its stdout is a pty, so
 those calls would have nowhere to land.
 
-The kernel bridges them: when a cell-API call comes from a task with
-`vtty_buf_current() == NULL` **and** fd 1 is a pipe, it is translated to the
+The kernel bridges them: when a cell-API call comes from a task whose fd 1 is a
+pty or a pipe, it is translated to the
 equivalent **ANSI escape** written to fd 1 — `SYS_PUTCH_AT` → `CUP`+`SGR`+chars
 (coalescing same-row runs, VGA→ANSI colour remap), `SYS_SET_CURSOR` → `CUP`,
 `SYS_TTY_CLEAR` → `SGR`+`ED`+home — which `mxterm`'s vt100 core then renders.
-`SYS_TERM_SIZE` reports the terminal's published size: `mxterm` calls
-`SYS_PTY_WINSIZE` to stamp its grid dimensions onto the child's pipe. Grand-
-children inherit the piped fd 1, so a TUI app launched from the shell in the
-window works unchanged. The real text-VT path (non-NULL `vtty_buf_current()`) is
-untouched, so console/Alt-Fn VTs behave exactly as before.
+`SYS_TERM_SIZE` reports the pty's window size, which `mxterm` sets with
+`TIOCSWINSZ`. Grandchildren inherit fd 1, so a TUI app launched from the shell in
+the window works unchanged. On a text VT, fd 1 is the console and the calls draw
+directly.
 
 ## makx protocol (`makx.h` / `makx.c`)
 
@@ -297,7 +302,9 @@ Client → server requests (sent with `sys_ipc_sendrec`):
   compositor to **fill the window preserving aspect ratio**, centred, with black
   letterbox/pillarbox bars — so drag-resize and maximize enlarge it instead of
   pinning it 1:1 in the corner. A game (`MX_F_RAWKEYS`) also opens enlarged (the
-  largest integer multiple of its native frame that fits the desktop).
+  largest integer multiple of its native frame that fits the desktop). Mouse
+  events always give positions in the client's own frame, whatever its size on
+  screen; a point on the bars is outside the frame.
 - `MX_PRESENT(win)` → reply = one input event: "I drew a frame, composite it."
 - `MX_POLL(win)` → reply = one input event (drain input without presenting).
 - `MX_BYE(win)` → ack + close that window slot.  Normally a client sends it as it
@@ -358,7 +365,7 @@ unsolicited message** — it only ever replies — which keeps the synchronous
 rendezvous deadlock-free: the server is purely reactive.
 
 The kernel piece that makes this work is **`sys_ipc_nbrecv`** (non-blocking
-receive, syscall 267): the server drains queued client requests *and* polls the
+receive, syscall 1267): the server drains queued client requests *and* polls the
 keyboard/mouse in the same loop, instead of parking in a blocking `ipc_recv`.
 It drains a **bounded** number of requests per frame (a budget), then returns to
 composite and `sys_yield` — an unbounded drain would spin forever on a couple of
@@ -391,7 +398,7 @@ a cacheable RAM back buffer), but *presenting* — copying to the framebuffer �
 the expensive step on a write-combining LFB, especially on VT-x hypervisors. So
 the server accumulates a **damage rectangle** from the frame's actual changes
 (a window moved/resized/redrew, a chrome/dock/menu band updated) and presents
-**only that rect** via `SYS_FB_PRESENT_RECT` (269) instead of the whole screen.
+**only that rect** via `SYS_FB_PRESENT_RECT` (1269) instead of the whole screen.
 The cursor is handled by a **save-under** fast path: on plain pointer motion with
 nothing else dirty, the server restores the pixels under the old cursor box and
 blits it at the new position — two tiny rect presents, no recomposite. And
@@ -407,8 +414,8 @@ reserved window's surface.
 
 Clients (each an independent process, `src/userspace/mx*.c`):
 
-- **mxterm** hosts `sh.elf` over pipes, forwarding the keys the server delivers
-  to the shell's stdin. Ctrl-C / Ctrl-D there only closes that terminal —
+- **mxterm** hosts `sh.elf` on a pty, typing the keys the server delivers
+  into it. Ctrl-C / Ctrl-D there only closes that terminal —
   `mak.sh0` is never in the blast radius. It is a **real ANSI/VT100+ terminal
   emulator**: the child's byte stream runs through the reusable `vt100.c` core
   (see below), so colour (SGR), cursor addressing (CUP/ED/EL), scroll regions,
@@ -503,19 +510,20 @@ bar + dock are unconditional: the GUI is never chromeless.
 
 The **bottom dock** carries the open-window tabs on the left and a **system
 tray** on the right — all status in one place: CPU/RAM load, a Vista-style
-network indicator (green/amber/grey+X = connected/limited/down), and an HH:MM
+network indicator (green/amber/grey+X = connected/limited/down), a speaker that
+opens the volume mixer (shown when there is a sound card), and an HH:MM
 clock + DD/MM/YY date (`draw_dock`/`tray_poll`/`draw_net_icon` in `wm.c`). The
 top bar keeps only the brand, focused title, and the power icon.
 
 **Change-password dialog** (`show_passwd_dialog`): a centred modal with masked
 Current / New / Confirm fields (`ui_password`, Tab cycles, Esc cancels). OK
-calls **`SYS_PASSWD`** (`sys_passwd`, syscall 270) → `shadow_verify` the old
+calls **`SYS_PASSWD`** (`sys_passwd`, syscall 1270) → `shadow_verify` the old
 password then `shadow_set_password` the new one; it needs a writable (installed)
 rootfs and reports "current password incorrect" / mismatch inline.
 
 **Ctrl-Alt-Del:** the kernel sets a pending flag from the keyboard IRQ; in a
 text session it opens `cad_menu`, but under the GUI the server polls
-**`SYS_CAD_PENDING`** (syscall 271, test-and-clear) every frame and opens the
+**`SYS_CAD_PENDING`** (syscall 1271, test-and-clear) every frame and opens the
 power menu instantly. Escape hatch: a *second* Ctrl-Alt-Del within ~1 s pulses
 an 8042 CPU reset from the IRQ, so a wedged GUI is still recoverable.
 
@@ -530,7 +538,7 @@ a pre-desktop fullscreen login client) — see Status.
 Launched as `gui login` (the kernel does this when no user is auto-logged-in),
 `gui.elf` shows a graphical login (`do_login`): username + masked password
 (`ui_password`) + a Log In button. Submit calls **`SYS_LOGIN`** (`sys_login`,
-syscall 266) → `auth_login` → `shadow_verify` + set the session user; on success
+syscall 1266) → `auth_login` → `shadow_verify` + set the session user; on success
 it falls through to the desktop. Login stays *inside* the server for now (it is
 tied to the session/auth handshake); lifting `do_login` into a standalone
 `login.elf` client is Phase 6b (the server would composite a fullscreen login
@@ -633,7 +641,7 @@ entry receive the letters — type them in-game the same as on a PC.
 - **Phase 6 — makx server/client split (done):** `gui.elf` is now a pure
   display server; every application (terminal, files, editor, tasks, doom) is an
   independent client process talking the makx protocol (`makx.h`) over IPC +
-  shared surfaces. Added one kernel syscall (`sys_ipc_nbrecv`, 267). The shared
+  shared surfaces. Added one kernel syscall (`sys_ipc_nbrecv`, 1267). The shared
   file dialog (`br_dialog`, in `gui_browser`) is reusable by any client.
 - **Phase 6b (todo):** lift the panel (dock + menu bar) and the login screen out
   to their own clients (the server would composite a pre-desktop fullscreen login

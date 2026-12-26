@@ -181,6 +181,14 @@ if [ -d /work/isodir/usr ]; then
     cp -r /work/isodir/usr/. "$MNT/usr/"
 fi
 
+# /bin/sh, and musl's shared libc if the ISO ships it.
+for d in bin lib; do
+    if [ -d "/work/isodir/$d" ]; then
+        mkdir -p "$MNT/$d"
+        cp -r "/work/isodir/$d/." "$MNT/$d/"
+    fi
+done
+
 # RES=<mode> arrives as MAKAR_VMODE (forwarded via -e); bake vmode= onto the
 # standard entries (not the text-only modes).  Mirrors iso.sh's layout: only the
 # GUI desktop, then "Advanced options", then "Next available device" at the top.

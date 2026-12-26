@@ -40,7 +40,7 @@ src/kernel/include/kernel/        kernel-internal public headers
 src/kernel/include/makar_*.h      the shared kernel⇄userspace ABI (see §6)
 src/libc/                         freestanding libc → libk.a (kernel-side)
 src/userspace/                    ring-3 ELF apps + the hosted libc.a + gui_* libs
-toolchain/                        host musl cross toolchain (separate; its own README)
+toolchain/                        i686-makar-gcc, the musl cross toolchain (separate; its own README)
 tests/                            GDB boot-test suite (groups/*.py)
 docs/                             this tree; docs/kernel/*.md per subsystem
 run.sh iso.sh build.sh generate-hdd.sh getfreedoom.sh copy.sh   build/run scripts
@@ -162,7 +162,8 @@ in `src/kernel/include/`:
 Both `kernel/syscall.h` (kernel-internal dispatch) and `src/userspace/syscall.h`
 (the ring-3 wrappers) **include** those headers — they never re-declare the
 numbers. Never duplicate or let the two sides drift. Allocate a new syscall
-**past the current max**, wire the wrapper, and document it in
+**past the current max** (Makar calls start at 1000; a Linux call takes its
+real i386 number), add its pointer arguments to `proc/uaccess.c`, wire the wrapper, and document it in
 `docs/syscalls.md` in the same change. `int 0x80`, i386 register convention.
 
 ---

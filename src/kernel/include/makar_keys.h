@@ -61,6 +61,19 @@
 #define KEY_END         ((unsigned char)0x9A)
 #define KEY_DELETE      ((unsigned char)0x9B)   /* forward-delete (Del key) */
 
+/* The escape sequence a terminal sends for each key, without the leading ESC.
+ * X(key, sequence).  Used to pass keys through a pty and to recognise them again
+ * on the other side. */
+#define MAKAR_KEY_SEQUENCES(X)                                              \
+    X(KEY_ARROW_UP,   "[A")   X(KEY_ARROW_DOWN,  "[B")                      \
+    X(KEY_ARROW_LEFT, "[D")   X(KEY_ARROW_RIGHT, "[C")                      \
+    X(KEY_HOME,       "[H")   X(KEY_END,         "[F")                      \
+    X(KEY_PAGE_UP,    "[5~")  X(KEY_PAGE_DOWN,   "[6~")                     \
+    X(KEY_DELETE,     "[3~")                                                \
+    X(KEY_F1, "OP")   X(KEY_F2,  "OQ")   X(KEY_F3,  "OR")   X(KEY_F4,  "OS")   \
+    X(KEY_F5, "[15~") X(KEY_F6,  "[17~") X(KEY_F7,  "[18~") X(KEY_F8,  "[19~") \
+    X(KEY_F9, "[20~") X(KEY_F10, "[21~") X(KEY_F11, "[23~") X(KEY_F12, "[24~")
+
 /* Ctrl+C sentinel returned by keyboard_getchar() when a sigint fires. */
 #define KEY_CTRL_C      ((unsigned char)0x03)
 

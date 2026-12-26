@@ -4,7 +4,6 @@
 #include <kernel/video.h>
 #include <kernel/tty.h>
 #include <kernel/serial.h>
-#include <kernel/system.h>
 #include <string.h>
 
 static vesa_fb_t fb;
@@ -103,10 +102,10 @@ const vesa_fb_t *vesa_get_fb(void)
 
 void vesa_put_pixel(uint32_t x, uint32_t y, uint32_t colour)
 {
-	if (!fb_ready)
+	/* Skip what is off the screen: text drawn while the resolution changes can be.
+	 * A panic here would try to draw its message the same way, without end. */
+	if (!fb_ready || x >= fb.width || y >= fb.height)
 		return;
-	if (x >= fb.width || y >= fb.height)
-		PANIC("vesa_put_pixel: coordinates out of framebuffer bounds");
 
 	uint32_t bytes_per_pixel = fb.bpp / 8;
 	uint8_t *pixel = (uint8_t *)fb.addr + y * fb.pitch + x * bytes_per_pixel;

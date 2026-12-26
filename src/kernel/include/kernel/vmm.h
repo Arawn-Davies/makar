@@ -8,10 +8,11 @@
 #define VMM_FLAG_USER      0x4u   /* accessible from ring 3       */
 
 /* User address space: above the 256 MiB kernel identity window, up to the top
- * of the ring-3 stack (USER_STACK_PAGES mapped pages, growing down). */
+ * of the ring-3 stack, which may grow down to USER_STACK_PAGES pages; only the
+ * argument pages are mapped at exec, the rest on first touch. */
 #define USER_SPACE_BASE   0x10000000u
 #define USER_STACK_TOP    0xBFFF0000u
-#define USER_STACK_PAGES  8u
+#define USER_STACK_PAGES  256u
 
 /* True if [addr, addr+len) lies wholly in user space (no wrap).  Every syscall
  * that edits mappings at a caller-supplied address must check this first. */

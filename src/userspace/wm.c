@@ -31,6 +31,7 @@
 #include "gui_gfx.h"
 #include "gui_ui.h"
 #include "gui_browser.h"
+#include "gui_mixer.h"
 #include "img_bmp.h"
 #include "img_png.h"
 #include "img_ico.h"
@@ -113,6 +114,37 @@ static int  client_y(swin *w){ return w->y + TH; }
 static int  client_w(swin *w){ return w->w - 2; }
 static int  client_h(swin *w){ return w->h - TH - 1; }
 
+/* Where the client's picture is on screen.  A resizable client draws at the size
+ * of the window; any other is scaled to fit and centred. */
+static void picture_rect(swin *w, int *x, int *y, int *pw, int *ph)
+{
+    int cw=client_w(w), ch=client_h(w), sw=w->surf.w, sh=w->surf.h;
+    *x=client_x(w); *y=client_y(w); *pw=sw; *ph=sh;
+    if (w->resizable || sw<1 || sh<1) return;
+    *pw=cw; *ph=cw*sh/sw;
+    if (*ph>ch){ *ph=ch; *pw=ch*sw/sh; }
+    if (*pw<1) *pw=1;
+    if (*ph<1) *ph=1;
+    *x+=(cw-*pw)/2; *y+=(ch-*ph)/2;
+}
+
+/* A length on screen as one in the picture, rounded down so that a point beside
+ * the picture stays outside it. */
+static int unscale(int v, int size, int shown)
+{
+    if (size==shown || shown<1) return v;
+    return (v*size - (v<0 ? shown-1 : 0)) / shown;
+}
+
+/* The point of the client's picture that is at (px,py) on screen. */
+static void to_client(swin *w, int px, int py, int *x, int *y)
+{
+    int ox, oy, pw, ph;
+    picture_rect(w, &ox, &oy, &pw, &ph);
+    *x=unscale(px-ox, w->surf.w, pw);
+    *y=unscale(py-oy, w->surf.h, ph);
+}
+
 /* z-order ------------------------------------------------------------------ */
 static void z_remove(int i){ int j=0; while(j<znum && zorder[j]!=i) j++; if(j>=znum) return; for(;j<znum-1;j++) zorder[j]=zorder[j+1]; znum--; }
 static void z_raise(int i){ z_remove(i); zorder[znum++]=i; }
@@ -156,7 +188,7 @@ static void set_focus(int i)
 }
 static void refocus(void){ set_focus(z_topmost()); }
 
-/* Keyboard delivery mode.  The server reads keys with sys_read(0): cooked bytes
+/* Keyboard delivery mode.  The server reads keys with sys_getkey_nb(): cooked bytes
  * (0) normally, raw set-1 scancodes (2) while a MX_F_RAWKEYS client (doom) holds
  * focus -- the kernel keeps the mode per focused-task slot, so this is just the
  * server telling the kernel which stream it wants.  Tracked so we only issue the
@@ -212,7 +244,7 @@ static const icon_def_t icon_defs[] = {
     {"Editor",  RGB(0x35,0xc7,0x59),"/apps/mxedit.elf",   628,444, 0,        "editor"},
     {"Tasks",   RGB(0x9b,0x6c,0xff),"/apps/mxtasks.elf",  568,384, 0,        "tasks"},
     {"Doom",    RGB(0xc0,0x40,0x40),"/apps/doom.elf",     648,424, 0,        "doom"},
-    {"About",   RGB(0x35,0x6a,0xa8),"/apps/mxabout.elf",  568,454, 0,        "about"},
+    {"About",   RGB(0x35,0x6a,0xa8),"/apps/mxabout.elf",  688,474, 0,        "about"},
     {"Clock",   RGB(0x40,0xc0,0xb0),"/apps/mxclock.elf",  384,232, 0,        "clock"},
     {"Calc",    RGB(0xe0,0x80,0x40),"/apps/mxcalc.elf",   264,324, 0,        "calc"},
     {"Disk",    RGB(0xc0,0xa0,0x40),"/apps/mxdisk.elf",   528,384, 0,        "disk"},
@@ -609,7 +641,7 @@ static void maybe_send_resize(int i)
     if (i < 0 || !W[i].in_use || !W[i].resizable) return;
     int cw = client_w(&W[i]), ch = client_h(&W[i]);
     if (cw < 1) cw = 1; if (ch < 1) ch = 1;
-    if (cw != W[i].sw || ch != W[i].sh)
+    if (cw != W[i].surf.w || ch != W[i].surf.h)
         win_push(&W[i], MXEV_RESIZE, cw, ch, 0);
 }
 
@@ -687,7 +719,7 @@ static void serve_requests(void)
                 if (sid>=0) sys_surface_destroy(sid);
                 r.data[0]=(unsigned)-1; r.data[1]=(unsigned)-1;
             } else {
-                W[i].sid=sid; W[i].surf.px=(gfx_u32*)base; W[i].surf.w=w; W[i].surf.h=h; W[i].sw=w; W[i].sh=h;
+                W[i].sid=sid; W[i].surf.px=(gfx_u32*)base; W[i].surf.w=w; W[i].surf.h=h;
                 W[i].resizable = (flags & MX_F_RESIZABLE) ? 1 : 0;
                 W[i].rawkeys   = (flags & MX_F_RAWKEYS)   ? 1 : 0;
                 r.data[0]=(unsigned)i; r.data[1]=(unsigned)sid;
@@ -709,7 +741,7 @@ static void serve_requests(void)
                     int old = W[i].sid;
                     sys_surface_unmap(old);    /* drop the server's mapping of the old one */
                     sys_surface_destroy(old);  /* drop creator ref (client still maps it until it unmaps) */
-                    W[i].sid=ns; W[i].surf.px=(gfx_u32*)nb; W[i].surf.w=w; W[i].surf.h=h; W[i].sw=w; W[i].sh=h;
+                    W[i].sid=ns; W[i].surf.px=(gfx_u32*)nb; W[i].surf.w=w; W[i].surf.h=h;
                     r.data[0]=(unsigned)ns; g_dirty=1; damage_full();
                 }
             } else r.data[0]=(unsigned)-1;
@@ -819,7 +851,8 @@ static void draw_window_frame(int i)
     gfx_outline(&scr, w->x-3, w->y-3, w->w+6, w->h+6, COL_BORDER);
     gfx_outline(&scr, w->x-2, w->y-2, w->w+4, w->h+4, border);
     gfx_outline(&scr, w->x-1, w->y-1, w->w+2, w->h+2, border);
-    gfx_fill(&scr, w->x, w->y, w->w, w->h, COL_WIN);
+    if (w->sid<0 || w->resizable) gfx_fill(&scr, w->x, w->y, w->w, w->h, COL_WIN);
+    else gfx_outline(&scr, w->x, w->y, w->w, w->h, COL_WIN);     /* its picture fills the rest */
     gfx_fill(&scr, w->x, w->y, w->w, TH, focused?COL_TITLE:COL_TITLE_U);
     gfx_fill(&scr, w->x, w->y+TH-2, w->w, 2, COL_TITLE2);
     gfx_str_clip(&scr, w->x+10, w->y+(TH-8)/2, w->title, 0xFFFFFF, btn_min_x(w)-6);
@@ -842,8 +875,8 @@ static void draw_window_frame(int i)
              * to the overlap for the brief frame between a window resize and the
              * client's MX_RESIZE re-alloc landing (content stays native size,
              * the window just reveals more/less -- normal resize behaviour). */
-            int bw = cw < W[i].sw ? cw : W[i].sw;
-            int bh = ch < W[i].sh ? ch : W[i].sh;
+            int bw = cw < W[i].surf.w ? cw : W[i].surf.w;
+            int bh = ch < W[i].surf.h ? ch : W[i].surf.h;
             gfx_blit(&scr, cx, cy, &W[i].surf, 0,0, bw, bh);
         } else {
             /* fixed-size client (e.g. doom): scale the surface to fill the window
@@ -851,16 +884,17 @@ static void draw_window_frame(int i)
              * bars -- so the game tracks the window size (drag-resize, maximize)
              * instead of sitting tiny in the corner.  1:1 only when it already
              * matches exactly (no scaling cost). */
-            if (cw==W[i].sw && ch==W[i].sh){
-                gfx_blit(&scr, cx, cy, &W[i].surf, 0,0, W[i].sw, W[i].sh);
+            int ox, oy, dw, dh;
+            picture_rect(w, &ox, &oy, &dw, &dh);
+            if (dw==W[i].surf.w && dh==W[i].surf.h && dw==cw && dh==ch){
+                gfx_blit(&scr, cx, cy, &W[i].surf, 0,0, cw, ch);
             } else {
-                long sw=W[i].sw, sh=W[i].sh;
-                long dw=cw, dh=cw*sh/sw;
-                if (dh>ch){ dh=ch; dw=ch*sw/sh; }
-                if (dw<1) dw=1; if (dh<1) dh=1;
-                int ox=cx+(cw-(int)dw)/2, oy=cy+(ch-(int)dh)/2;
-                gfx_fill(&scr, cx, cy, cw, ch, RGB(0,0,0));    /* letterbox */
-                gfx_blit_scaled(&scr, ox, oy, (int)dw, (int)dh, &W[i].surf);
+                /* letterbox: only the bars, the picture covers the rest */
+                gfx_fill(&scr, cx, cy, cw, oy-cy, RGB(0,0,0));
+                gfx_fill(&scr, cx, oy+dh, cw, cy+ch-oy-dh, RGB(0,0,0));
+                gfx_fill(&scr, cx, oy, ox-cx, dh, RGB(0,0,0));
+                gfx_fill(&scr, ox+dw, oy, cx+cw-ox-dw, dh, RGB(0,0,0));
+                gfx_blit_scaled(&scr, ox, oy, dw, dh, &W[i].surf);
             }
         }
     } else {
@@ -876,6 +910,16 @@ static int in_max  (swin *w,int px,int py){ return in_btn(btn_max_x(w),  btn_y(w
 static int in_close(swin *w,int px,int py){ return in_btn(btn_close_x(w),btn_y(w),px,py); }
 static int in_titlebar(swin *w,int px,int py){ return in_rect(px,py,w->x,w->y,btn_min_x(w)-w->x,TH); }
 static int in_resize(swin *w,int px,int py){ return in_rect(px,py,w->x+w->w-18,w->y+w->h-18,20,20); }
+/* Place in zorder of the topmost maximised window, which hides all below it; -1. */
+static int covering_window(void)
+{
+    for (int j=znum-1;j>=0;j--){
+        swin *w=&W[zorder[j]];
+        if (w->in_use && !w->minimized && w->maximized && w->x<=0 && w->y<=MENU_H &&
+            w->x+w->w>=(int)FBW && w->y+w->h>=(int)FBH-DOCK_H) return j;
+    }
+    return -1;
+}
 static int in_client(swin *w,int px,int py){ return in_rect(px,py,client_x(w),client_y(w),client_w(w),client_h(w)); }
 
 static int hit_window(int px,int py)
@@ -1050,7 +1094,7 @@ static void dock_stats(char *cpu_out, char *ram_out)
 static int      g_net_state = -1;        /* 0 down, 1 limited, 2 connected   */
 /* Dock tray element visibility (toggled via the dock right-click menu, persisted
  * in ~/.mxrc).  Default all on. */
-static int g_tray_clock=1, g_tray_date=1, g_tray_net=1, g_tray_cpu=1, g_tray_ram=1, g_tray_gpu=1;
+static int g_tray_clock=1, g_tray_date=1, g_tray_net=1, g_tray_cpu=1, g_tray_ram=1, g_tray_gpu=1, g_tray_sound=1;
 static char g_gpu_name[20] = "";          /* active video backend (queried once)  */
 static void load_tray_prefs(void){
     g_tray_clock = mxrc_get_int("TrayClock", 1);
@@ -1059,6 +1103,7 @@ static void load_tray_prefs(void){
     g_tray_cpu   = mxrc_get_int("TrayCpu",   1);
     g_tray_ram   = mxrc_get_int("TrayRam",   1);
     g_tray_gpu   = mxrc_get_int("TrayGpu",   1);
+    g_tray_sound = mxrc_get_int("TraySound", 1);
     if (sys_video_name(g_gpu_name, sizeof g_gpu_name) <= 0) scpy(g_gpu_name, "VGA", sizeof g_gpu_name);
 }
 
@@ -1119,6 +1164,45 @@ static void draw_net_icon(int x, int y, int state)
     }
 }
 
+/* ---- volume: a speaker in the tray that opens the mixer above it --------- */
+#define MIXER_W 300
+static int    g_vol=0, g_muted=0, g_have_sound=0;
+static int    g_mixer=0, g_speaker_x=-1;       /* popup open; icon's place, -1 = hidden */
+static ui_ctx g_mixer_ui;
+static int    g_mixer_x, g_mixer_y, g_mixer_press, g_mixer_down, g_mixer_release;  /* input for the next draw */
+static void mixer_box(int *x,int *y,int *w,int *h){
+    *w=MIXER_W; *h=mixer_height()+20;
+    *x=g_speaker_x+8-*w/2; if(*x+*w>(int)FBW-4)*x=(int)FBW-4-*w; if(*x<0)*x=0;
+    *y=(int)FBH-DOCK_H-*h-4;
+}
+static void draw_mixer(void){
+    if(!g_mixer) return;
+    int x,y,w,h; mixer_box(&x,&y,&w,&h);
+    gfx_round(&scr,x,y,w,h,COL_WIN,COL_BORDER);
+    ui_begin(&g_mixer_ui,g_mixer_x,g_mixer_y,g_mixer_down,g_mixer_press,g_mixer_release,-1);
+    mixer_panel(&g_mixer_ui,&scr,x+14,y+14,w-28);
+    g_mixer_press=g_mixer_release=0;
+}
+/* The volume can change from anywhere: keys, Settings, `play -v`.  Follow it, and
+ * remember it for the next login. */
+static void sound_poll(void){
+    static unsigned last, saved_at; static int saved_vol=-1, saved_mute=-1;
+    unsigned now=sys_uptime(); int v=0,m=0;
+    if(now-last<10u) return;
+    last=now;
+    g_have_sound = mixer_get(&v,&m)==0;
+    if(!g_have_sound) return;
+    if(saved_vol<0){                            /* first time: as it was left */
+        v=saved_vol=mxrc_get_int("Volume",v); m=saved_mute=mxrc_get_int("Mute",m);
+        mixer_set(v,m);
+    }
+    if(v!=g_vol || m!=g_muted){ g_vol=v; g_muted=m; g_dirty=1; damage_full(); }
+    if((v!=saved_vol || m!=saved_mute) && now-saved_at>=200u){
+        mxrc_set_int("Volume",v); mxrc_set_int("Mute",m);
+        saved_vol=v; saved_mute=m; saved_at=now;
+    }
+}
+
 /* dock: one tile per open window (kind/icon order for stable positions) */
 static int dock_order[MAXWIN], dock_n;
 static void dock_rebuild(void)
@@ -1151,6 +1235,8 @@ static void draw_dock(void)
     if (g_tray_date){ rx -= gfx_text_w(g_date); gfx_str(&scr, rx, ty, g_date, tcol); rx -= 12; }
     if (g_tray_clock){ rx -= gfx_text_w(g_clk);  gfx_str(&scr, rx, ty, g_clk,  tcol); rx -= 16; }
     if (g_tray_net){ rx -= 16; draw_net_icon(rx, y0+(DOCK_H-12)/2, g_net_state); rx -= 14; }
+    g_speaker_x = -1;
+    if (g_tray_sound && g_have_sound){ rx -= 18; g_speaker_x = rx; mixer_icon(&scr, rx, y0+(DOCK_H-12)/2, g_vol, g_muted); rx -= 14; }
     if (g_tray_cpu || g_tray_ram){ char cpu[16], ram[16]; dock_stats(cpu, ram);
         if (g_tray_ram){ rx -= gfx_text_w(ram); gfx_str(&scr, rx, ty, ram, tcol); rx -= 14; }
         if (g_tray_cpu){ rx -= gfx_text_w(cpu); gfx_str(&scr, rx, ty, cpu, tcol); rx -= 14; } }
@@ -1168,11 +1254,11 @@ static int dock_hit(int px,int py,int *out_win)
 
 /* ---- dock right-click menu: toggle which tray elements show (persist ~/.mxrc) */
 #define TRAYMENU_W 150
-#define TRAYMENU_N 6
-static const char *TRAY_LABELS[TRAYMENU_N] = {"Clock","Date","Network","CPU","RAM","GPU"};
-static const char *TRAY_KEYS[TRAYMENU_N]   = {"TrayClock","TrayDate","TrayNet","TrayCpu","TrayRam","TrayGpu"};
+#define TRAYMENU_N 7
+static const char *TRAY_LABELS[TRAYMENU_N] = {"Clock","Date","Network","CPU","RAM","GPU","Sound"};
+static const char *TRAY_KEYS[TRAYMENU_N]   = {"TrayClock","TrayDate","TrayNet","TrayCpu","TrayRam","TrayGpu","TraySound"};
 static int g_tray_menu=0, g_tray_menu_x=0;     /* open flag + anchor x (pops up from dock) */
-static int *tray_flag(int i){ return i==0?&g_tray_clock : i==1?&g_tray_date : i==2?&g_tray_net : i==3?&g_tray_cpu : i==4?&g_tray_ram : &g_tray_gpu; }
+static int *tray_flag(int i){ return i==0?&g_tray_clock : i==1?&g_tray_date : i==2?&g_tray_net : i==3?&g_tray_cpu : i==4?&g_tray_ram : i==5?&g_tray_gpu : &g_tray_sound; }
 static void tray_menu_box(int *x,int *y,int *w,int *h){
     int rh=22; *w=TRAYMENU_W; *h=6+TRAYMENU_N*rh+6;
     *x=g_tray_menu_x; if(*x+*w>(int)FBW)*x=(int)FBW-*w; if(*x<0)*x=0;
@@ -1486,6 +1572,23 @@ static int uitest(void)
         if (W[i].sid<0 || !sys_surface_map(W[i].sid)) ok=0;
         win_free(i);
     }
+    /* The pointer in a scaled window: a 100x50 picture shown at twice its size,
+     * with bars left and right.  Then maximise and restore. */
+    int wi=win_alloc();
+    if (wi<0) ok=0;
+    else {
+        swin *w=&W[wi]; int x, y;
+        w->x=10; w->y=20; w->w=300+2; w->h=100+TH+1; w->surf.w=100; w->surf.h=50;
+        to_client(w, client_x(w)+50+81, client_y(w)+40, &x, &y); if (x!=40 || y!=20) ok=0;
+        to_client(w, client_x(w)+49, client_y(w), &x, &y);       if (x!=-1 || y!=0)  ok=0;
+        w->resizable=1;
+        to_client(w, client_x(w)+7, client_y(w)+9, &x, &y);      if (x!=7 || y!=9)   ok=0;
+        w->resizable=0;
+        win_toggle_max(wi); w->surf.w=640; w->surf.h=480;
+        win_toggle_max(wi);
+        if (w->x!=10 || w->y!=20 || w->w!=302 || w->h!=100+TH+1) ok=0;
+        w->in_use=0;
+    }
     emit(ok? "GUI-UITEST: PASS\n" : "GUI-UITEST: FAIL\n");
     return ok?0:1;
 }
@@ -1594,7 +1697,7 @@ static void do_login(const char *prefill_user)
             prev_left=left; dirty=1;
         }
         int mdown=prev_left, key=-1;
-        { unsigned char b; if(sys_read(0,&b,1)==1){ key=b; dirty=1; } }
+        { int b=sys_getkey_nb(); if(b>=0){ key=b; dirty=1; } }
         if(!dirty){ sys_yield(); continue; }
 
         gfx_fill(&scr,0,0,(int)FBW,(int)FBH,COL_DESK);
@@ -1653,7 +1756,7 @@ static int show_power_menu(int cx, int cy)
             prev_left=left; dirty=1;
         }
         int mdown=prev_left, key=-1;
-        { unsigned char b; if(sys_read(0,&b,1)==1){ key=b; dirty=1; } }
+        { int b=sys_getkey_nb(); if(b>=0){ key=b; dirty=1; } }
         if(key==27) return PWR_CANCEL;                 /* Esc */
         if(!dirty){ sys_yield(); continue; }
 
@@ -1697,7 +1800,7 @@ static void show_passwd_dialog(int cx, int cy)
             prev_left=left; dirty=1;
         }
         int mdown=prev_left, key=-1;
-        { unsigned char b; if(sys_read(0,&b,1)==1){ key=b; dirty=1; } }
+        { int b=sys_getkey_nb(); if(b>=0){ key=b; dirty=1; } }
         if(key==27) return;                                /* Esc cancels */
         if(!dirty){ sys_yield(); continue; }
 
@@ -1756,7 +1859,6 @@ int main(int argc, char **argv, char **envp)
     scr.px=bb; scr.w=(int)FBW; scr.h=(int)FBH;
 
     server_pid=sys_getpid();
-    sys_fcntl(0,F_SETFL,O_NONBLOCK);
     int saved_status=sys_statusbar_enabled();
     sys_statusbar_set(0);
     sys_signal(SIGINT,SIG_IGN);
@@ -1816,7 +1918,7 @@ int main(int argc, char **argv, char **envp)
         /* A key only changes the screen via the focused client's repaint (which
          * damages its own window); the WM chrome doesn't render keys, so this
          * doesn't dirty the scene by itself. */
-        { unsigned char b; if (sys_read(0,&b,1)==1){ frame_key=b; } }
+        { int b=sys_getkey_nb(); if (b>=0) frame_key=b; }
         int cmoved = (cx!=cur_sx || cy!=cur_sy);  /* cursor moved this frame? */
 
         /* ---- window-management click handling ---- */
@@ -1831,6 +1933,18 @@ int main(int argc, char **argv, char **envp)
         else if (rpressed && cy>=MENU_H && cy<(int)FBH-DOCK_H &&
                  hit_window(cx,cy)<0 && icon_hit(cx,cy)<0){
             g_tray_menu=0; g_menu=3; g_menu_x=cx; g_menu_y=cy; g_dirty=1; damage_full(); rpressed=0;
+        }
+
+        if (g_mixer){
+            int bx,by,bw,bh; mixer_box(&bx,&by,&bw,&bh);
+            if (in_rect(cx,cy,bx,by,bw,bh) || g_mixer_ui.active){
+                /* The popup has the mouse; what is below it must not see a click. */
+                g_mixer_x=cx; g_mixer_y=cy; g_mixer_press|=mpressed; g_mixer_release|=mreleased; g_mixer_down=mdown;
+                if (mpressed || mreleased || (cmoved && mdown)){ g_dirty=1; damage(bx,by,bw,bh); }
+                mpressed=mreleased=mdown=0;
+            } else if (mpressed){ g_mixer=0; g_dirty=1; damage_full(); mpressed=0; }
+        } else if (mpressed && g_speaker_x>=0 && in_rect(cx,cy,g_speaker_x-6,(int)FBH-DOCK_H,28,DOCK_H)){
+            g_mixer=1; g_tray_menu=g_menu=0; g_dirty=1; damage_full(); mpressed=0;
         }
 
         if (mpressed && g_tray_menu){          /* a click while the tray menu is open: toggle/close */
@@ -1953,11 +2067,10 @@ int main(int argc, char **argv, char **envp)
              * (the one under the pointer) repaints. */
             int btn = (mdown?1:0) | (prev_right?2:0);   /* bit0 L, bit1 R */
             if (mpressed || mreleased || rpressed || rreleased || cmoved){
-                if (in_client(w,cx,cy)){
-                    int rx=cx-client_x(w), ry=cy-client_y(w);
+                if (in_client(w,cx,cy) || mreleased || mpressed || rreleased || rpressed){
+                    int rx, ry;
+                    to_client(w, cx, cy, &rx, &ry);
                     win_push(w, MXEV_MOUSE, rx, ry, btn);
-                } else if (mreleased || mpressed || rreleased || rpressed){
-                    win_push(w, MXEV_MOUSE, cx-client_x(w), cy-client_y(w), btn);
                 }
             }
         }
@@ -1974,18 +2087,25 @@ int main(int argc, char **argv, char **envp)
             damage(0,(int)FBH-DOCK_H,(int)FBW,DOCK_H);          /* dock stats+tray */
             if (apply_wallpaper()) damage_full(); } }           /* live "set as wallpaper" */
 
+        sound_poll();
+
         if (!g_dirty && !cmoved){ sys_yield(); continue; }
 
         if (g_dirty){
             /* ---- recompose the WHOLE back buffer (cheap, cacheable RAM) ---- */
-            if (g_has_wp) gfx_blit_scaled(&scr,0,0,(int)FBW,(int)FBH,&g_wallpaper);
-            else          gfx_fill(&scr,0,0,(int)FBW,(int)FBH,COL_DESK);
-            gfx_str(&scr,8,MENU_H+6,"Makar desktop -- click an icon; drag a title bar; click a window to focus",RGB(0x90,0xa0,0xb5));
-            draw_icons();
-            for (int j=0;j<znum;j++){ int i=zorder[j]; if(!W[i].in_use || W[i].minimized) continue; draw_window_frame(i); }
+            int from=covering_window();         /* nothing below it can be seen */
+            if (from<0){
+                if (g_has_wp) gfx_blit_scaled(&scr,0,0,(int)FBW,(int)FBH,&g_wallpaper);
+                else          gfx_fill(&scr,0,0,(int)FBW,(int)FBH,COL_DESK);
+                gfx_str(&scr,8,MENU_H+6,"Makar desktop -- click an icon; drag a title bar; click a window to focus",RGB(0x90,0xa0,0xb5));
+                draw_icons();
+                from=0;
+            }
+            for (int j=from;j<znum;j++){ int i=zorder[j]; if(!W[i].in_use || W[i].minimized) continue; draw_window_frame(i); }
             draw_dock();
             draw_menubar();
             draw_tray_menu();
+            draw_mixer();
             draw_desk_menu();
             int ox=cur_sx, oy=cur_sy;
             if (!g_hwcursor){ cursor_capture(cx,cy); draw_cursor(cx,cy); }
@@ -2045,7 +2165,6 @@ int main(int argc, char **argv, char **envp)
         sys_kill(W[i].client,SIGKILL); int st; sys_wait4(W[i].client,&st,WNOHANG);
         win_free(i);
     }
-    sys_fcntl(0,F_SETFL,0);
     sys_statusbar_set(saved_status);
     /* Power actions (clients already torn down above): shut down / reboot are
      * noreturn on success; fall through to the session exit if they fail. */

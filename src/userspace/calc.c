@@ -112,9 +112,7 @@ static int str_eq(const char *a, const char *b)
 
 /* Read one line char-at-a-time with local echo + backspace.  Mirrors sh.elf's
  * readline: sys_getkey() returns raw keys (no kernel echo, no line buffering)
- * and works identically on the classic VT and inside the GUI terminal, where
- * stdin is a pipe with no line discipline -- a plain sys_read(0) there returns
- * one byte per keystroke, so a cooked line read evaluated after every key.
+ * and works the same on a VT, in the GUI terminal and with piped input.
  * Returns the length, or -1 on EOF (Ctrl-D / pipe closed). */
 static int read_line(char *buf, int cap)
 {

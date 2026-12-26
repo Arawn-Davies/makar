@@ -11,13 +11,15 @@ kept as separate, independently-licensed *programs* (e.g. `doom.elf`) and are
 
 | Project | Licence | Source | In-tree licence | Used for |
 |---------|---------|--------|-----------------|----------|
-| **doomgeneric** (ozkl) | GPLv2 | https://github.com/ozkl/doomgeneric | `vendor/doomgeneric/LICENSE` | Portable DOOM port → `doom.elf` (Makar backend in `src/userspace/doomgeneric_makar.c`) |
+| **doomgeneric** (ozkl) | GPLv2 | https://github.com/ozkl/doomgeneric | `vendor/doomgeneric/LICENSE` | Portable DOOM port → `doom.elf` (Makar backend, including its sound and music code, in `src/userspace/doomgeneric-makar/`, under the same licence) |
 | **DOOM** (id Software) | GPLv2 | https://github.com/id-Software/DOOM | (as above) | The DOOM engine wrapped by doomgeneric |
 | **TinyCC** | LGPLv2.1 | https://repo.or.cz/tinycc.git | `vendor/tinycc/COPYING` | In-OS C compiler `tcc.elf` |
 | **lwIP** | BSD-3-Clause | https://github.com/lwip-tcpip/lwip | `vendor/lwip/COPYING` | TCP/IP stack |
 | **microhash-ng** (Arawn Davies) | MIT | https://github.com/Arawn-Davies/microhash | `vendor/microhash-ng/LICENSE.txt` | `/etc/shadow` hashing and `microhash.elf` |
+| **Dropbear** (2026.95) with **LibTomCrypt** and **LibTomMath** | MIT-style; public domain | https://github.com/mkj/dropbear | `vendor/dropbear/LICENSE` | SSH: `ssh.elf`, `scp.elf`, `sshd.elf`, `sshkey.elf`. Changes are listed in `vendor/dropbear/MAKAR.md` |
 | **Limine** (v12.3.0) | BSD-2-Clause | https://github.com/limine-bootloader/limine | `vendor/limine/LICENSE` | BIOS boot binaries the installer deploys |
-| **font8x8** (D. Hepper) | Public domain | https://github.com/dhepper/font8x8 | header note | GUI/console 8×8 bitmap font (`src/userspace/font8x8.h`) |
+| **musl** (1.2.6) | MIT | https://musl.libc.org | [`LICENSES/musl.md`](LICENSES/musl.md) | C library for programs built with `i686-makar-gcc`; `/lib/libc.so` on ISOs built with that toolchain |
+| **font8x8** (D. Hepper) | Public domain | https://github.com/dhepper/font8x8 | header note | GUI/console 8×8 bitmap font (`src/userspace/font8x8.h`, `font8x8_ext.h`) |
 | **FreeDOOM** | BSD-3-Clause | https://freedoom.github.io/ | [`LICENSES/freedoom.md`](LICENSES/freedoom.md) | Freely redistributable IWAD game data (`freedoom1/2.wad`), fetched by `getfreedoom.sh` into the gitignored `wads/`; the default DOOM data so no copyrighted `DOOM.WAD` is shipped |
 
 ## Influence / reference (no code copied)
@@ -28,7 +30,6 @@ kept as separate, independently-licensed *programs* (e.g. `doom.elf`) and are
 | **ELKS** | GPLv2 | https://github.com/ghaerr/elks | Minimal libc / crt0 model; `vix` editor philosophy; NX-windowing (roadmap) |
 | **FUZIX** | GPLv2 | https://github.com/EtchedPixels/FUZIX | vi-style editor design; small-system libc porting approach |
 | **CP/M** | DRI (open-sourced 2022) | http://www.cpm.z80.de/ | Terminal-owns-screen philosophy; self-contained program model |
-| **musl libc** | MIT | https://musl.libc.org | Target libc for a future hosted userspace; syscall stub conventions |
 | **GRUB** | GPLv2 | https://www.gnu.org/software/grub/ | Bootloader; Multiboot 2 tag format |
 | **OSDev wiki** | CC-BY-SA | https://wiki.osdev.org | OS-specific toolchain, paging, descriptor tables, ACPI guidance |
 

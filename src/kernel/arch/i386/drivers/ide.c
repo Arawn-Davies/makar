@@ -242,12 +242,17 @@ static void ide_lock(void)
 {
     for (;;) {
         uint32_t fl = ide_irq_save();
-        if (!s_ide_busy) { s_ide_busy = 1; ide_irq_restore(fl); return; }
+        if (!s_ide_busy) {
+            s_ide_busy = 1;
+            task_lock_taken();
+            ide_irq_restore(fl);
+            return;
+        }
         ide_irq_restore(fl);
         task_yield();
     }
 }
-static void ide_unlock(void) { s_ide_busy = 0; }
+static void ide_unlock(void) { s_ide_busy = 0; task_lock_released(); }
 
 /* Program the BMIDE engine for one transfer and clear stale status bits.
  * to_mem != 0 selects device->memory (a read). */
@@ -970,7 +975,7 @@ int ide_atapi_capacity(uint8_t drive_num, uint32_t *out_sectors,
  * Returns -2 if the drive is not ATAPI.
  * Returns  1 on a protocol-level error (drive busy / error bit).
  * ---------------------------------------------------------------------- */
-int ide_eject_atapi(uint8_t drive_num)
+static int eject_locked(uint8_t drive_num)
 {
     if (drive_num >= IDE_MAX_DRIVES || !drives[drive_num].present)
         return -1;
@@ -1018,6 +1023,14 @@ int ide_eject_atapi(uint8_t drive_num)
     ide_poll(ch, 0);
 
     return 0;
+}
+
+int ide_eject_atapi(uint8_t drive_num)
+{
+    ide_lock();
+    int r = eject_locked(drive_num);
+    ide_unlock();
+    return r;
 }
 
 /* -------------------------------------------------------------------------

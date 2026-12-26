@@ -7,12 +7,13 @@
  * future serial console can share it).
  *
  * Coverage: C0 controls; CSI cursor moves (CUU/CUD/CUF/CUB/CNL/CPL/CHA/VPA/
- * CUP/HVP), ED/EL erase, SGR colours (30-37/40-47 + bright 90-97/100-107 +
- * bold/reset/reverse), DECSTBM scroll region + SU/SD, IL/DL/ICH/DCH/ECH,
- * DECTCEM cursor show/hide, DECSET/RST 1049 alt-screen, ESC 7/8 save/restore,
- * ESC M reverse-index, ESC c reset.  OSC is consumed (title ignored).  Unknown
- * sequences are swallowed, never printed as garbage.  UTF-8 is decoded so a
- * multibyte codepoint occupies one cell (rendered as ASCII if <128, else '?').
+ * CUP/HVP), ED/EL erase, SGR colours (16, 256 and 24-bit, the last rounded to
+ * the 256) + bold/reset/reverse, DECSTBM scroll region + SU/SD, IL/DL/ICH/DCH/
+ * ECH, DECTCEM cursor show/hide, DECSET/RST 1049 alt-screen, ESC 7/8 save/
+ * restore, ESC M reverse-index, ESC c reset, the DEC line-drawing set.  OSC, DCS
+ * and the like are consumed (title ignored).  Unknown sequences are swallowed,
+ * never printed as garbage.  Text is UTF-8; a character takes no, one or two
+ * cells, as programs expect from wcwidth().
  */
 #ifndef VT100_H
 #define VT100_H
@@ -22,9 +23,14 @@
 #define VT_MAXPARAM 16
 #define VT_SCROLLBACK 500       /* history lines kept for the scrollbar         */
 
-/* Colour indices 0-7 normal, 8-15 bright (bold brightens 0-7).  Defaults:
- * fg 7 (light grey), bg 0 (black).  A front-end maps these to RGB. */
-typedef struct { unsigned char ch, fg, bg; } vt_cell;
+/* Colour indices 0-7 normal, 8-15 bright (bold brightens 0-7), 16-231 a 6x6x6
+ * cube, 232-255 greys, as in xterm.  Defaults: fg 7 (light grey), bg 0 (black).  A
+ * front-end maps these to RGB.
+ *
+ * `ch` is a code point, U+FFFD for those that don't fit, or VT_WIDE_REST in the
+ * second cell of a wide character. */
+#define VT_WIDE_REST 0
+typedef struct { unsigned short ch; unsigned char fg, bg; } vt_cell;
 
 typedef struct {
     int cols, rows;
@@ -47,11 +53,14 @@ typedef struct {
     /* parser */
     int state;                  /* VT_GROUND / VT_ESC / VT_CSI / VT_OSC */
     int params[VT_MAXPARAM];
-    int nparam, priv;
+    int nparam, priv;           /* priv: the '?', '<', '=' or '>' after CSI */
+    int skip;                   /* bytes to drop (linux palette sequence) */
+    int g[2], shift;            /* character sets G0 and G1: 1 = line drawing */
+    int g_sel;                  /* the one an ESC ( or ESC ) is about to set */
 
     /* UTF-8 decode */
     int u8_left;
-    unsigned int u8_cp;
+    unsigned int u8_cp, u8_min; /* u8_min: smallest value this length may encode */
 
     /* scrollback ring: full-width lines that scrolled off the top of the primary
      * screen (alt-screen output is not captured).  History line i is at

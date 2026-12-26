@@ -7,10 +7,7 @@
  * middle, F-key bar at the bottom.  ↑/↓ select; F9 sends SIGTERM; s
  * prompts for an arbitrary signal number; F10 / q quits.
  *
- * Auto-refresh every 50 PIT ticks (~500 ms at 100 Hz).  POSIX-style
- * non-blocking stdin: sys_fcntl(0, F_SETFL, O_NONBLOCK), then sys_read
- * returns 1 byte or -EAGAIN.  Same pattern a real libc port (ELKS /
- * fuzix / musl) would use.
+ * Auto-refresh every 50 PIT ticks (~500 ms at 100 Hz).
  */
 
 #include "syscall.h"
@@ -488,10 +485,8 @@ static void draw_all(void)
 
 static int read_key_nb(void)
 {
-    unsigned char c;
-    long r = sys_read(0, &c, 1);
-    if (r == 1) return (int)c;
-    return -1;
+    int c = sys_getkey_nb();
+    return c < 0 ? -1 : c;
 }
 
 static int wait_key(void)
@@ -690,13 +685,6 @@ int main(int argc, char **argv, char **envp)
     MAX_TASKS_VIEW = ROW_LIST_LAST - ROW_LIST_FIRST + 1;
     if (MAX_TASKS_VIEW > MAX_TASKS_CAP) MAX_TASKS_VIEW = MAX_TASKS_CAP;
 
-    if (sys_fcntl(0, F_SETFL, O_NONBLOCK) != 0) {
-        const char *e = "maktop: sys_fcntl failed\n";
-        unsigned int n = 0; while (e[n]) n++;
-        sys_write_serial(e, n);
-        return 1;
-    }
-
     s_uptime_prev       = sys_uptime();
     s_total_kticks_prev = 0;
     unsigned int next_refresh = s_uptime_prev + REFRESH_TICKS;
@@ -781,7 +769,6 @@ int main(int argc, char **argv, char **envp)
         sys_yield();
     }
 
-    sys_fcntl(0, F_SETFL, 0);
     /* VT-layer responsibility: the shell's post-fullscreen restore path
      * reapplies the per-VT palette and wipes the backing grid.  Apps no
      * longer reach into VT state on exit. */

@@ -42,7 +42,7 @@ this page — open an issue.
 | **CSI** | Control Sequence Introducer | The `ESC [` prefix of most ANSI sequences (e.g. `ESC[31m`, `ESC[2J`). |
 | **SGR** | Select Graphic Rendition | The `ESC[…m` family that sets colour/bold/reverse for following text. |
 | **CUP / ED / EL** | Cursor Position / Erase Display / Erase Line | Common CSI ops: move the cursor, clear the screen, clear a line. |
-| **pty** | pseudo-terminal | A terminal not backed by hardware — here the GUI terminal's pipe to its shell. `SYS_PTY_WINSIZE` publishes its size. |
+| **pty** | pseudo-terminal | A terminal not backed by hardware: one program holds the master end and plays the screen and keyboard for whatever runs on the other. See `proc/pty.c`. |
 | **TUI** | Text User Interface | A full-screen text-mode app drawn with the cell API (maktop, vix, cfdisk). |
 
 ## Memory & CPU
@@ -110,8 +110,8 @@ this page — open an issue.
 
 | Term | Expansion | What it means here |
 |------|-----------|--------------------|
-| **GCC / Binutils** | GNU Compiler Collection / GNU binary utilities | The cross toolchain (`i686-elf-*`, future `i686-makar-*`). |
-| **musl / newlib** | — | Candidate hosted C libraries for a future userspace port. |
+| **GCC / Binutils** | GNU Compiler Collection / GNU binary utilities | The cross toolchains: `i686-elf-*` for the kernel, `i686-makar-*` for musl programs. |
+| **musl** | — | The C library that `i686-makar-gcc` programs use. |
 | **TinyCC (tcc)** | Tiny C Compiler | The in-OS C compiler shipped as `tcc.elf`. |
 | **ccache** | compiler cache | Speeds rebuilds; toggle with `CCACHE=0`. |
 | **sysroot** | system root | The directory tree a cross-compiler treats as `/` for headers/libs. |

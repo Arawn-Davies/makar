@@ -11,6 +11,9 @@
 /* Enable the aux device + IRQ12, set sane defaults, register the handler. */
 void mouse_init(void);
 
+/* 1 if a PS/2 mouse answered. */
+int mouse_present(void);
+
 /* Feed one controller byte into the packet assembler.  Called from the IRQ12
  * handler and from the keyboard IRQ1 handler when it drains an AUX byte. */
 void mouse_feed_byte(uint8_t b);

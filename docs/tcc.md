@@ -168,17 +168,15 @@ Large compilations still stress the simple file and memory model. TCC is small
 enough to be useful today; GCC-scale self-hosting is a separate project with a
 different memory, filesystem, and process-management bar.
 
-## TinyCC vs Static musl
+## TinyCC vs i686-makar-gcc
 
-TinyCC and static musl solve different problems.
+TinyCC and the musl cross compiler solve different problems.
 
 TinyCC is the resident compiler: small, fast enough in the guest, and compatible
 with Makar's static write-file-then-exec workflow.
 
-Static musl is the compatibility target for running outside programs. Its
-startup path drives ABI work such as auxv, TLS, anonymous `mmap`, errno,
-signals, and POSIX-shaped fd behavior. Makar can improve musl compatibility
-without replacing TinyCC as the resident compiler.
+`i686-makar-gcc` runs on a development machine and links against musl, for
+porting existing programs to Makar. TinyCC does not link against musl yet.
 
 See [Userland libc](userland-libc.md) and [POSIX compatibility](posix.md).
 
@@ -194,7 +192,7 @@ See [Userland libc](userland-libc.md) and [POSIX compatibility](posix.md).
 | `src/userspace/Makefile` | Builds apps, `libc.a`, headers, sysroot staging, and dependency files. |
 | `src/userspace/hello-tcc.c` | Canonical tiny compile example. |
 | `src/userspace/rebuild-kernel.sh` | In-OS kernel rebuild script. |
-| `toolchain/` | Separate static-musl cross-toolchain work. |
+| `toolchain/` | `i686-makar-gcc`, the cross compiler with musl. |
 
 ## Maintenance Rules
 

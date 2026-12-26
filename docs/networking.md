@@ -25,8 +25,9 @@ device is present:
 | AMD PCNet FAST | `./run.sh nettest pcnet` | `1022:2000` |
 
 Each backend is a small polled driver feeding the same `netdev` contract:
-`send`, `rx_poll`, and `mac`. Interrupt-driven RX/TX can come later without
-changing lwIP's current attachment point.
+`send`, `rx_poll`, and `mac`. `send` must not touch the buffer of a frame the
+device has yet to transmit; it fails when every slot is busy. Interrupt-driven
+RX/TX can come later without changing lwIP's current attachment point.
 
 For an interactive session, pass the same NIC name to the boot targets to
 attach that device with slirp user networking:
@@ -57,6 +58,73 @@ The section also covers ICMP echo (`ping` to the live gateway, asserted; to
 `1.1.1.1`, informational), DNS resolution (a dotted-quad literal asserted, a real
 name informational), and `wget` (an HTTP GET against a slirp `guestfwd` HTTP
 fixture).  Peer addresses are derived from the live netif, not hardcoded.
+
+## Sockets
+
+`net/ksock.c` provides TCP and UDP sockets over IPv4 on lwIP's raw API, and
+`proc/syscall_socket.c` the BSD calls on top of it: clients and servers,
+blocking and non-blocking, with `poll`/`select`, `SO_RCVTIMEO`/`SO_SNDTIMEO`,
+`SO_KEEPALIVE` and `TCP_NODELAY`. There are 32 sockets in all, and 8 connections
+may wait for `accept`. Ports below 1024 need uid 0.
+
+`127.0.0.1` and the machine's own address work, but only when there is a NIC.
+IPv6, Unix-domain sockets and `socketpair` don't exist.
+
+A socket keeps up to 64 KiB of unread data; after that the sender has to wait.
+
+Programs built with musl look names up themselves, asking the server in
+`/etc/resolv.conf`. Unless you create that file, the VFS shows
+`/proc/resolv.conf` in its place, which names the server DHCP gave us.
+
+`linuxtest.elf` tests sockets over the loopback address.
+
+## SSH
+
+`ssh.elf`, `scp.elf`, `sshd.elf` and `sshkey.elf` are Dropbear
+(`vendor/dropbear`), built with `i686-makar-gcc` by `toolchain/build-ssh.sh`. `./run.sh` runs that when it
+packages an ISO; if the toolchain has not been built, the ISO has no SSH.
+
+```text
+ssh user@host                     # a login shell on the other machine
+ssh -p 2222 user@host uname -a    # one command; its exit status is ssh's
+scp user@host:/etc/motd /tmp/     # copy a file
+```
+
+- The first connection to a host shows its key fingerprint and asks. Accepted
+  keys are kept in `~/.ssh/known_hosts`; `/root` is in memory on the live CD, so
+  there they last until reboot.
+- Log in with a password, or with a Dropbear-format key given with `-i`.
+- `scp` uses the original SCP protocol, not SFTP. The other machine needs an
+  `scp` program, which OpenSSH servers have.
+- No agent forwarding, which needs Unix-domain sockets.
+
+### The server
+
+```text
+sshd                              # listen on port 22, in the background
+sshd -F -E                        # stay in the foreground and show the log
+sshd -p 127.0.0.1:2022            # another port, one address only
+sshkey -t ed25519 -f ~/.ssh/id    # make a key; the public half is ~/.ssh/id.pub
+```
+
+Nothing starts it for you. **Change the passwords first**: the live CD's account
+is `user`/`user`, and passwords are kept as a weak hash (`docs/kernel/auth.md`).
+
+- Any user in `/etc/shadow` may log in with their password, and gets the limits of
+  an ordinary user described in `docs/kernel/auth.md`.
+- `root` needs a key: put the public half in `/root/.ssh/authorized_keys`. Other
+  users can do the same in their own `~/.ssh`.
+- The host key is made on the first connection and kept in
+  `/root/.sshd_ed25519_key`. On the live CD that is in memory, so each boot has a
+  new one and clients will warn that it changed.
+- To stop it: `read P < /root/.sshd.pid; kill $P`. Open sessions carry on.
+- Copying files needs the client's old protocol: `scp -O` with OpenSSH.
+- To reach a Makar in QEMU from the host, forward a port to it with
+  `-netdev user,id=n0,hostfwd=tcp:127.0.0.1:2222-:22`, then
+  `ssh -p 2222 user@127.0.0.1`.
+
+`toolchain/dropbear/crypt.c` lets it check Makar's password hashes. Tested over
+loopback by `src/userspace/sshd-test.sh`, part of `shell-smoke.sh`.
 
 ## DNS, ping, and HTTP (wget / unzip)
 
@@ -128,9 +196,8 @@ DHCP state `released` with no assigned address (`0.0.0.0`) until a renew —
 matching the normal DHCP-release model.
 
 `renew` clears the released state and restarts DHCP with a fresh DISCOVER,
-waiting briefly for a lease. If none arrives, Makar drops `eth0` onto its static
-QEMU slirp fallback so the interface is usable again in the default virtualized
-setup:
+waiting briefly for a lease. If none arrives within a second, `eth0` uses the
+address that suits QEMU's user networking, while DHCP keeps trying:
 
 ```text
 IPv4: 10.0.2.15/24
@@ -163,7 +230,6 @@ config is applied to the running interface only).
 
 Networking is still early:
 
-- there is no POSIX socket API yet
 - `ping`, `wget-lite`, `ftp`, and `telnet` are not implemented yet
 - only one active `netdev` is selected
-- DHCP is best-effort with deterministic static fallback for QEMU slirp
+- no IPv6, and no check that nobody else uses the address DHCP gave us

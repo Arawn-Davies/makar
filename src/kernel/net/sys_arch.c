@@ -15,7 +15,7 @@ int atoi(const char *s)
 
 u32_t sys_now(void)
 {
-    return timer_get_ticks() * 10u;
+    return timer_get_ticks() * (1000u / TIMER_HZ);
 }
 
 void lwip_platform_diag(const char *fmt, ...)

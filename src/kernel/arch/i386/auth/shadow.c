@@ -19,9 +19,9 @@
  */
 
 #include <kernel/auth.h>
+#include <kernel/heap.h>
 #include <kernel/vfs.h>
-#include <kernel/timer.h>
-#include <kernel/rtc.h>
+#include <kernel/random.h>
 #include <string.h>
 #include <stdint.h>
 #include <stddef.h>
@@ -32,31 +32,17 @@
 #define SHADOW_TAG_LEN 6
 #define PASSWORD_MAX 256        /* bytes hashed; the prompts cap input below this */
 
-/* -------------------------------------------------------------------------
- * Salt generation
- * -------------------------------------------------------------------------
- * XOR PIT tick counter with RTC unix seconds, then microhash-ng the 8-byte
- * concatenation to spread the bits further.  Result is 8 bytes → 16 hex.
- */
+/* A salt is 8 random bytes as 16 hex digits. */
 static void generate_salt(char salt_hex[17])
 {
-    uint32_t ticks = timer_get_ticks();
-    uint32_t rtcsec = 0;
-    rtc_unix_time(&rtcsec);
-
-    /* 8-byte seed: ticks LE + rtcsec LE */
-    uint8_t seed[8];
-    seed[0] = (uint8_t)(ticks);
-    seed[1] = (uint8_t)(ticks >> 8);
-    seed[2] = (uint8_t)(ticks >> 16);
-    seed[3] = (uint8_t)(ticks >> 24);
-    seed[4] = (uint8_t)(rtcsec);
-    seed[5] = (uint8_t)(rtcsec >> 8);
-    seed[6] = (uint8_t)(rtcsec >> 16);
-    seed[7] = (uint8_t)(rtcsec >> 24);
-
-    /* Hash the seed itself to improve distribution */
-    microhash_ng_hex16(seed, 8, salt_hex);
+    static const char hex[] = "0123456789abcdef";
+    uint8_t b[8];
+    random_bytes(b, sizeof(b));
+    for (int i = 0; i < 8; i++) {
+        salt_hex[i * 2]     = hex[b[i] >> 4];
+        salt_hex[i * 2 + 1] = hex[b[i] & 15];
+    }
+    salt_hex[16] = '\0';
 }
 
 /* -------------------------------------------------------------------------
@@ -84,7 +70,7 @@ static int shadow_find(const char *username, char salt[17], char stored[17])
     static char fbuf[SHADOW_MAX];
     uint32_t sz = 0;
 
-    if (vfs_read_file(SHADOW_PATH, fbuf, sizeof(fbuf) - 1, &sz) != 0)
+    if (vfs_read_system_file(SHADOW_PATH, fbuf, sizeof(fbuf) - 1, &sz) != 0)
         return -1;
     fbuf[sz] = '\0';
 
@@ -130,6 +116,47 @@ int shadow_user_exists(const char *username)
     return shadow_find(username, salt, stored) == 1 ? 1 : 0;
 }
 
+/* Letters, digits and "_.-", not starting with a dot or dash: the name becomes a
+ * directory in /home and a field in /etc/passwd. */
+static int name_ok(const char *s, size_t n)
+{
+    if (n == 0 || n > SHADOW_NAME_MAX || s[0] == '.' || s[0] == '-')
+        return 0;
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-'))
+            return 0;
+    }
+    return 1;
+}
+
+int shadow_user_at(int index, char name[SHADOW_NAME_MAX + 1])
+{
+    int found = 0;
+    uint32_t sz = 0;
+    char *buf = (char *)kmalloc(SHADOW_MAX);
+    if (!buf || vfs_read_system_file(SHADOW_PATH, buf, SHADOW_MAX - 1, &sz) != 0) {
+        kfree(buf);
+        return 0;
+    }
+    buf[sz] = '\0';
+    for (char *line = buf; *line && !found; ) {
+        size_t n = 0;
+        while (line[n] && line[n] != ':' && line[n] != '\n') n++;
+        if (line[n] == ':' && name_ok(line, n) &&
+            !(n == 4 && strncmp(line, "root", 4) == 0) && index-- == 0) {
+            memcpy(name, line, n);
+            name[n] = '\0';
+            found = 1;
+        }
+        while (*line && *line != '\n') line++;
+        if (*line) line++;
+    }
+    kfree(buf);
+    return found;
+}
+
 int shadow_verify(const char *username, const char *password)
 {
     char salt[17], stored[17];
@@ -173,39 +200,55 @@ size_t shadow_format_entry(const char *username, const char *password,
     return pos;
 }
 
+size_t shadow_put_entry(const char *file, const char *username, const char *entry,
+                        char *out, size_t outsz)
+{
+    size_t ulen = strlen(username), elen = strlen(entry), o = 0;
+    int placed = 0;
+
+    for (const char *line = file; *line; ) {
+        const char *end = line;
+        while (*end && *end != '\n') end++;
+        size_t len = (size_t)(end - line);
+        if (strncmp(line, username, ulen) == 0 && line[ulen] == ':') {
+            line = entry;
+            len  = placed ? 0 : elen;
+            placed = 1;
+        } else {
+            len += *end == '\n';
+        }
+        if (o + len >= outsz)
+            return 0;                   /* rather than drop somebody's entry */
+        memcpy(out + o, line, len);
+        o += len;
+        line = *end ? end + 1 : end;
+    }
+    if (!placed) {
+        if (o + elen + 1 >= outsz)
+            return 0;
+        if (o && out[o - 1] != '\n')
+            out[o++] = '\n';
+        memcpy(out + o, entry, elen);
+        o += elen;
+    }
+    out[o] = '\0';
+    return o;
+}
+
 int shadow_set_password(const char *username, const char *password)
 {
     char entry[SHADOW_ENTRY_MAX];
     size_t pos = shadow_format_entry(username, password, entry);
     if (pos == 0) return -1;
 
-    /* Read existing file, remove old entry for this user, append new one */
+    /* Read existing file, put the new entry in, write it back. */
     static char fbuf[SHADOW_MAX];
     uint32_t sz = 0;
-    int exists = (vfs_read_file(SHADOW_PATH, fbuf, sizeof(fbuf) - 1, &sz) == 0);
+    int exists = (vfs_read_system_file(SHADOW_PATH, fbuf, sizeof(fbuf) - 1, &sz) == 0);
     if (exists) fbuf[sz] = '\0'; else { fbuf[0] = '\0'; sz = 0; }
 
-    /* Build output: copy every line that doesn't start with "username:" */
     static char outbuf[SHADOW_MAX];
-    size_t outpos = 0;
-    size_t ulen2 = strlen(username);
-    char *line = fbuf;
-    while (*line) {
-        char *end = line;
-        while (*end && *end != '\n') end++;
-        size_t llen = (size_t)(end - line) + (*end == '\n' ? 1 : 0);
-        int skip = (strncmp(line, username, ulen2) == 0 && line[ulen2] == ':');
-        if (!skip && outpos + llen < sizeof(outbuf) - 1) {
-            for (size_t i = 0; i < llen; i++) outbuf[outpos++] = line[i];
-        }
-        line = (*end == '\n') ? end + 1 : end;
-    }
-
-    /* Append new entry */
-    size_t elen = pos;
-    if (outpos + elen < sizeof(outbuf)) {
-        for (size_t i = 0; i < elen; i++) outbuf[outpos++] = entry[i];
-    }
-
+    size_t outpos = shadow_put_entry(fbuf, username, entry, outbuf, sizeof(outbuf));
+    if (!outpos) return -1;
     return vfs_write_file(SHADOW_PATH, outbuf, (uint32_t)outpos);
 }

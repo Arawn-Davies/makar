@@ -192,6 +192,7 @@ static int fetch_once(const char *url, unsigned char **out_body, unsigned *out_l
 
     int fd = sys_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (fd < 0) { wdbg("[web] socket() FAILED\n"); return -1; }
+    sys_sock_timeout(fd, 15);           /* the window is frozen meanwhile */
     struct sockaddr_in sa;
     sa.sin_family      = AF_INET;
     sa.sin_port        = mk_htons(port);

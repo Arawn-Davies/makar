@@ -49,6 +49,18 @@ else
     fail=1
 fi
 
+# The terminal emulator: UTF-8, character widths, colours, line drawing, and the
+# sequences it must swallow.
+echo GUI-SMOKE: termtest
+exec /apps/mxterm.elf -selftest
+if [ $? -eq 0 ]
+then
+    echo GUI-SMOKE: [PASS] termtest
+else
+    echo GUI-SMOKE: [FAIL] termtest
+    fail=1
+fi
+
 if [ $fail -eq 0 ]
 then
     echo GUI-SMOKE: ALL PASS

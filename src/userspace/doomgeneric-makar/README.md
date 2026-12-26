@@ -10,6 +10,12 @@ shared surfaces + IPC) and falls back to a full-screen framebuffer otherwise. It
 also locates the IWAD on the XFCE-style asset path `/usr/share/games/doom/`
 (FreeDOOM preferred).
 
+Sound comes from `i_makarsound.c`: effects and music each have a `/dev/dsp` stream.
+`fm_music.c` plays the WAD's music, in Doom's MUS format or as MIDI (FreeDOOM), on
+emulated AdLib voices using the WAD's own `GENMIDI` instruments. It is written for
+Makar, uses no Makar calls, and can be compiled and tested on any system.
+`SDL_mixer.h` is empty; it satisfies an include in the vendored `i_sound.c`.
+
 It is deliberately a **self-contained folder** so it can move to its own repo
 later, alongside sibling ports built the same way — e.g. a future
 `quakegeneric-makar` (the Makar backend for

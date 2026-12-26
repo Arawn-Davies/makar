@@ -29,9 +29,9 @@ static void check(int ok, const char *what)
 static void tamper_handler(int signo)
 {
     volatile unsigned int *f = (volatile unsigned int *)&signo - 1;
-    f[3]  = 0x08;        /* saved_cs: kernel code */
-    f[4] |= 0x3000;      /* saved_eflags: IOPL 3  */
-    f[6]  = 0x10;        /* saved_ss: kernel data */
+    f[5]  = 0x08;        /* saved_cs: kernel code */
+    f[6] |= 0x3000;      /* saved_eflags: IOPL 3  */
+    f[8]  = 0x10;        /* saved_ss: kernel data */
 }
 
 static void plain_handler(int signo) { (void)signo; }
@@ -78,6 +78,47 @@ int main(int argc, char **argv)
     check(refused(syscall4(SYS_MMAP2, (long)0xBFFF0000u, 0x1000, 3, 0x32)), "mmap fixed above user space");
     check(refused(syscall4(SYS_MMAP2, 0x50000000, (long)0xF0000000u, 3, 0x32)), "mmap fixed wrapping length");
     check(refused(syscall4(SYS_MMAP2, 0, (long)0x90000000u, 3, 0x22)), "mmap wrapping length");
+
+    /* Every pointer argument is checked: kernel memory, unmapped memory, a
+     * range that runs off the end, and pointers nested in user memory. */
+    void *kern = (void *)0xC0300000u, *hole = (void *)0x70000000u;
+    char tiny[4] = { 0, 'x', 'x', 'x' };
+    unsigned int iov[2] = { 0xC0300000u, 16 };
+    char *bad_argv[2] = { (char *)kern, 0 };
+    int zfd = sys_open("/apps/hello.elf", O_RDONLY);
+    check(syscall3(SYS_READ, zfd, (long)kern, 16) == -14, "read into the kernel");
+    check(syscall3(SYS_READ, zfd, (long)hole, 16) == -14, "read into a hole");
+    check(syscall3(SYS_READ, zfd, (long)0xBFFEFFF8u, 64) == -14, "read past the stack top");
+    sys_close(zfd);
+    check(syscall3(SYS_WRITE, 2, (long)kern, 16) == -14, "write from the kernel");
+    check(syscall3(SYS_WRITEV, 2, (long)iov, 1) == -14, "writev from the kernel");
+    check(syscall3(SYS_OPEN, (long)hole, 0, 0) == -14, "open with a bad path");
+    check(syscall2(SYS_STAT, (long)"/apps", (long)kern) == -14, "stat into the kernel");
+    check(syscall3(SYS_EXECVE, (long)"/apps/hello.elf", (long)bad_argv, 0) == -14, "execve argv from the kernel");
+    check(syscall2(SYS_IPC_NBRECV, -1, 0) == -14, "ipc to NULL");
+    check(syscall2(SYS_GETCWD, (long)kern, 64) == -14, "getcwd into the kernel");
+    syscall2(SYS_DISK_INFO, (long)tiny, 1);
+    check(tiny[1] == 'x' && tiny[2] == 'x', "disk_info respects a tiny buffer");
+    volatile char *lazy = (volatile char *)sys_mmap(0, 0x2000, 3, 0x22, -1, 0);
+    check(syscall2(SYS_GETCWD, (long)lazy + 0xFFE, 64) > 0, "untouched mmap pages are accepted");
+
+    /* Numbers musl uses that once reached a Makar call: madvise (reboot),
+     * getdents64 (shut down), tkill (installer). */
+    check(syscall3(219, 0, 0, 0) == 0 && syscall3(220, -1, 0, 0) < 0 &&
+          syscall2(238, 0, 0) < 0, "Linux numbers never reach a Makar call");
+
+    /* The calls that check their own pointers (syscall_linux.c). */
+    int dfd = sys_open("/apps", O_RDONLY);
+    check(syscall3(SYS_GETDENTS64, dfd, (long)kern, 512) == -14, "getdents64 into the kernel");
+    sys_close(dfd);
+    check(syscall2(SYS_STAT64, (long)"/apps", (long)kern) == -14, "stat64 into the kernel");
+    check(syscall2(SYS_STAT64, (long)kern, (long)tiny) == -14, "stat64 of a kernel path");
+    check(syscall3(SYS_POLL, (long)kern, 1, 0) == -14, "poll on kernel memory");
+    check(syscall4(SYS_NEWSELECT, 3, (long)kern, 0, 0) == -14, "select on kernel memory");
+    check(syscall3(SYS_RT_SIGACTION, SIGUSR2, 0, (long)kern) == -14, "sigaction into the kernel");
+    check(syscall3(SYS_READV, 0, (long)kern, 1) == -14, "readv with a kernel iovec");
+    check(syscall1(SYS_UNAME, (long)kern) == -14, "uname into the kernel");
+    check(syscall2(SYS_CLOCK_GETTIME64, 0, (long)kern) == -14, "clock_gettime64 into the kernel");
 
     long brk0 = sys_brk(0);
     check(sys_brk((void *)0xD0000000u) == brk0, "brk into the kernel");
