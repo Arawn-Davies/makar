@@ -51,6 +51,7 @@ For cross-subsystem topics, use:
 | [keyboard](keyboard.md) | Layered PS/2 keyboard driver |
 | [mouse](mouse.md) | PS/2 mouse driver + event queue |
 | [pci](pci.md) | PCI bus scan + driver binding |
+| [sound](sound.md) | `/dev/dsp`, mixer and AC'97 driver |
 | [ide](ide.md) | ATA/IDE PIO driver |
 | [partition](partition.md) | MBR + GPT partition tables |
 | [ext2](ext2.md) | ext2 filesystem driver (read + write + mkfs) |

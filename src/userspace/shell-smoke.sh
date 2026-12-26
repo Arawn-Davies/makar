@@ -391,6 +391,17 @@ else
     fail=1
 fi
 
+# The whole way to the sound card: returns once the card has played it all.
+exec /apps/play.elf -t
+rc=$?
+if [ $rc -eq 0 ]
+then
+    echo SHELL-SMOKE: [PASS] play-tone
+else
+    echo SHELL-SMOKE: [FAIL] play-tone
+    fail=1
+fi
+
 # Pipes (slice A1): `|` is supported in userspace /apps/sh.elf only.
 # Kernel sh (this interpreter) doesn't tokenize `|`; verify pipes by
 # typing `echo X | cat` directly into sh.elf during a UI scenario.

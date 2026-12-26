@@ -13,6 +13,7 @@
 #include <kernel/fd.h>
 #include <kernel/heap.h>
 #include <kernel/pty.h>
+#include <kernel/sound.h>
 #include <kernel/serial.h>
 #include <kernel/socket.h>
 #include <kernel/syscall.h>
@@ -100,6 +101,8 @@ static int entry_put(fd_entry_t *e)
         pty_ref(e, -1);
     } else if (e->kind == FD_KIND_SOCKET) {
         ksock_close(e->sock_id);   /* close/abort the TCP connection */
+    } else if (e->kind == FD_KIND_SOUND) {
+        sound_close(e);
     }
     kfree(e);
     return rc;
@@ -141,7 +144,7 @@ fd_table_t *fd_table_clone(const fd_table_t *src)
         t->cloexec[i] = src->cloexec[i];
         if (e->kind == FD_KIND_FILE || e->kind == FD_KIND_BLOCKDEV ||
             e->kind == FD_KIND_DIR ||
-            e->kind == FD_KIND_SOCKET) {
+            e->kind == FD_KIND_SOCKET || e->kind == FD_KIND_SOUND) {
             entry_get(e);
             t->slots[i] = e;
             continue;
@@ -260,6 +263,8 @@ int fd_poll(const fd_entry_t *e)
     }
     case FD_KIND_SOCKET:
         return ksock_poll(e->sock_id);
+    case FD_KIND_SOUND:
+        return sound_poll(e);
     case FD_KIND_VGA:
     case FD_KIND_VGA_SERIAL:
     case FD_KIND_SERIAL:

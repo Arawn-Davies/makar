@@ -31,6 +31,7 @@
 #include "gui_gfx.h"
 #include "gui_ui.h"
 #include "gui_browser.h"
+#include "gui_mixer.h"
 #include "img_bmp.h"
 #include "img_png.h"
 #include "img_ico.h"
@@ -1078,7 +1079,7 @@ static void dock_stats(char *cpu_out, char *ram_out)
 static int      g_net_state = -1;        /* 0 down, 1 limited, 2 connected   */
 /* Dock tray element visibility (toggled via the dock right-click menu, persisted
  * in ~/.mxrc).  Default all on. */
-static int g_tray_clock=1, g_tray_date=1, g_tray_net=1, g_tray_cpu=1, g_tray_ram=1, g_tray_gpu=1;
+static int g_tray_clock=1, g_tray_date=1, g_tray_net=1, g_tray_cpu=1, g_tray_ram=1, g_tray_gpu=1, g_tray_sound=1;
 static char g_gpu_name[20] = "";          /* active video backend (queried once)  */
 static void load_tray_prefs(void){
     g_tray_clock = mxrc_get_int("TrayClock", 1);
@@ -1087,6 +1088,7 @@ static void load_tray_prefs(void){
     g_tray_cpu   = mxrc_get_int("TrayCpu",   1);
     g_tray_ram   = mxrc_get_int("TrayRam",   1);
     g_tray_gpu   = mxrc_get_int("TrayGpu",   1);
+    g_tray_sound = mxrc_get_int("TraySound", 1);
     if (sys_video_name(g_gpu_name, sizeof g_gpu_name) <= 0) scpy(g_gpu_name, "VGA", sizeof g_gpu_name);
 }
 
@@ -1147,6 +1149,45 @@ static void draw_net_icon(int x, int y, int state)
     }
 }
 
+/* ---- volume: a speaker in the tray that opens the mixer above it --------- */
+#define MIXER_W 300
+static int    g_vol=0, g_muted=0, g_have_sound=0;
+static int    g_mixer=0, g_speaker_x=-1;       /* popup open; icon's place, -1 = hidden */
+static ui_ctx g_mixer_ui;
+static int    g_mixer_x, g_mixer_y, g_mixer_press, g_mixer_down, g_mixer_release;  /* input for the next draw */
+static void mixer_box(int *x,int *y,int *w,int *h){
+    *w=MIXER_W; *h=mixer_height()+20;
+    *x=g_speaker_x+8-*w/2; if(*x+*w>(int)FBW-4)*x=(int)FBW-4-*w; if(*x<0)*x=0;
+    *y=(int)FBH-DOCK_H-*h-4;
+}
+static void draw_mixer(void){
+    if(!g_mixer) return;
+    int x,y,w,h; mixer_box(&x,&y,&w,&h);
+    gfx_round(&scr,x,y,w,h,COL_WIN,COL_BORDER);
+    ui_begin(&g_mixer_ui,g_mixer_x,g_mixer_y,g_mixer_down,g_mixer_press,g_mixer_release,-1);
+    mixer_panel(&g_mixer_ui,&scr,x+14,y+14,w-28);
+    g_mixer_press=g_mixer_release=0;
+}
+/* The volume can change from anywhere: keys, Settings, `play -v`.  Follow it, and
+ * remember it for the next login. */
+static void sound_poll(void){
+    static unsigned last, saved_at; static int saved_vol=-1, saved_mute=-1;
+    unsigned now=sys_uptime(); int v=0,m=0;
+    if(now-last<10u) return;
+    last=now;
+    g_have_sound = mixer_get(&v,&m)==0;
+    if(!g_have_sound) return;
+    if(saved_vol<0){                            /* first time: as it was left */
+        v=saved_vol=mxrc_get_int("Volume",v); m=saved_mute=mxrc_get_int("Mute",m);
+        mixer_set(v,m);
+    }
+    if(v!=g_vol || m!=g_muted){ g_vol=v; g_muted=m; g_dirty=1; damage_full(); }
+    if((v!=saved_vol || m!=saved_mute) && now-saved_at>=200u){
+        mxrc_set_int("Volume",v); mxrc_set_int("Mute",m);
+        saved_vol=v; saved_mute=m; saved_at=now;
+    }
+}
+
 /* dock: one tile per open window (kind/icon order for stable positions) */
 static int dock_order[MAXWIN], dock_n;
 static void dock_rebuild(void)
@@ -1179,6 +1220,8 @@ static void draw_dock(void)
     if (g_tray_date){ rx -= gfx_text_w(g_date); gfx_str(&scr, rx, ty, g_date, tcol); rx -= 12; }
     if (g_tray_clock){ rx -= gfx_text_w(g_clk);  gfx_str(&scr, rx, ty, g_clk,  tcol); rx -= 16; }
     if (g_tray_net){ rx -= 16; draw_net_icon(rx, y0+(DOCK_H-12)/2, g_net_state); rx -= 14; }
+    g_speaker_x = -1;
+    if (g_tray_sound && g_have_sound){ rx -= 18; g_speaker_x = rx; mixer_icon(&scr, rx, y0+(DOCK_H-12)/2, g_vol, g_muted); rx -= 14; }
     if (g_tray_cpu || g_tray_ram){ char cpu[16], ram[16]; dock_stats(cpu, ram);
         if (g_tray_ram){ rx -= gfx_text_w(ram); gfx_str(&scr, rx, ty, ram, tcol); rx -= 14; }
         if (g_tray_cpu){ rx -= gfx_text_w(cpu); gfx_str(&scr, rx, ty, cpu, tcol); rx -= 14; } }
@@ -1196,11 +1239,11 @@ static int dock_hit(int px,int py,int *out_win)
 
 /* ---- dock right-click menu: toggle which tray elements show (persist ~/.mxrc) */
 #define TRAYMENU_W 150
-#define TRAYMENU_N 6
-static const char *TRAY_LABELS[TRAYMENU_N] = {"Clock","Date","Network","CPU","RAM","GPU"};
-static const char *TRAY_KEYS[TRAYMENU_N]   = {"TrayClock","TrayDate","TrayNet","TrayCpu","TrayRam","TrayGpu"};
+#define TRAYMENU_N 7
+static const char *TRAY_LABELS[TRAYMENU_N] = {"Clock","Date","Network","CPU","RAM","GPU","Sound"};
+static const char *TRAY_KEYS[TRAYMENU_N]   = {"TrayClock","TrayDate","TrayNet","TrayCpu","TrayRam","TrayGpu","TraySound"};
 static int g_tray_menu=0, g_tray_menu_x=0;     /* open flag + anchor x (pops up from dock) */
-static int *tray_flag(int i){ return i==0?&g_tray_clock : i==1?&g_tray_date : i==2?&g_tray_net : i==3?&g_tray_cpu : i==4?&g_tray_ram : &g_tray_gpu; }
+static int *tray_flag(int i){ return i==0?&g_tray_clock : i==1?&g_tray_date : i==2?&g_tray_net : i==3?&g_tray_cpu : i==4?&g_tray_ram : i==5?&g_tray_gpu : &g_tray_sound; }
 static void tray_menu_box(int *x,int *y,int *w,int *h){
     int rh=22; *w=TRAYMENU_W; *h=6+TRAYMENU_N*rh+6;
     *x=g_tray_menu_x; if(*x+*w>(int)FBW)*x=(int)FBW-*w; if(*x<0)*x=0;
@@ -1877,6 +1920,18 @@ int main(int argc, char **argv, char **envp)
             g_tray_menu=0; g_menu=3; g_menu_x=cx; g_menu_y=cy; g_dirty=1; damage_full(); rpressed=0;
         }
 
+        if (g_mixer){
+            int bx,by,bw,bh; mixer_box(&bx,&by,&bw,&bh);
+            if (in_rect(cx,cy,bx,by,bw,bh) || g_mixer_ui.active){
+                /* The popup has the mouse; what is below it must not see a click. */
+                g_mixer_x=cx; g_mixer_y=cy; g_mixer_press|=mpressed; g_mixer_release|=mreleased; g_mixer_down=mdown;
+                if (mpressed || mreleased || (cmoved && mdown)){ g_dirty=1; damage(bx,by,bw,bh); }
+                mpressed=mreleased=mdown=0;
+            } else if (mpressed){ g_mixer=0; g_dirty=1; damage_full(); mpressed=0; }
+        } else if (mpressed && g_speaker_x>=0 && in_rect(cx,cy,g_speaker_x-6,(int)FBH-DOCK_H,28,DOCK_H)){
+            g_mixer=1; g_tray_menu=g_menu=0; g_dirty=1; damage_full(); mpressed=0;
+        }
+
         if (mpressed && g_tray_menu){          /* a click while the tray menu is open: toggle/close */
             tray_menu_click(cx,cy); g_dirty=1; damage_full(); mpressed=0;
         } else if (mpressed && g_menu){        /* a click while a desktop menu is open: fire/close */
@@ -2017,6 +2072,8 @@ int main(int argc, char **argv, char **envp)
             damage(0,(int)FBH-DOCK_H,(int)FBW,DOCK_H);          /* dock stats+tray */
             if (apply_wallpaper()) damage_full(); } }           /* live "set as wallpaper" */
 
+        sound_poll();
+
         if (!g_dirty && !cmoved){ sys_yield(); continue; }
 
         if (g_dirty){
@@ -2029,6 +2086,7 @@ int main(int argc, char **argv, char **envp)
             draw_dock();
             draw_menubar();
             draw_tray_menu();
+            draw_mixer();
             draw_desk_menu();
             int ox=cur_sx, oy=cur_sy;
             if (!g_hwcursor){ cursor_capture(cx,cy); draw_cursor(cx,cy); }

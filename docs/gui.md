@@ -92,8 +92,10 @@ Panels:
 - **Display** — ports `mxdisplay`'s logic inline: the `MODES[]` list,
   `sys_fb_info()` for the current mode, `sys_setmode()` to apply, and the same
   15 s **confirm / auto-revert** countdown.
-- **Status Bar** — `ui_toggle` switches for the five `Tray*` prefs
-  (`TrayClock/TrayDate/TrayNet/TrayStats/TrayGpu`). On change it writes the
+- **Sound** — volume, mute, a slider for each program with sound open, and a test
+  tone (`gui_mixer.c`, shared with the tray).
+- **Status Bar** — `ui_toggle` switches for the `Tray*` prefs
+  (`TrayClock/TrayDate/TrayNet/TrayCpu/TrayRam/TrayGpu/TraySound`). On change it writes the
   `~/.mxrc` int **and** sends `MX_RELOAD_PREFS` so the dock re-reads them and
   redraws **immediately** (without it, tray changes would only apply next login).
 - **Network** — live `sys_net_info` status; DHCP **Renew/Release/Flush** via
@@ -204,8 +206,8 @@ The wallpaper path and the **dock tray toggles** live in the per-user `~/.mxrc`
 config, accessed through the shared `mxrc.c` module (`mxrc_get`/`mxrc_set`,
 read-modify-write so multiple writers -- the WM's tray keys and mximg's
 `Wallpaper=` -- coexist). **Right-clicking the dock** opens a small menu to show
-or hide each tray element (Clock / Date / Network / CPU·RAM / GPU); the choice
-persists to `~/.mxrc` (`TrayClock`/`TrayDate`/`TrayNet`/`TrayStats`/`TrayGpu`)
+or hide each tray element (Clock / Date / Network / CPU / RAM / GPU / Sound); the choice
+persists to `~/.mxrc` (`TrayClock`/`TrayDate`/`TrayNet`/`TrayCpu`/`TrayRam`/`TrayGpu`/`TraySound`)
 and is read at WM startup. The **GPU** item shows the active video backend
 (`SYS_VIDEO_NAME` -> `video_active()->name`, e.g. `vbe-1fb` / `svga-ii`) rather
 than a fabricated utilisation figure -- Makar has no GPU-usage metering. DOOM
@@ -508,7 +510,8 @@ bar + dock are unconditional: the GUI is never chromeless.
 
 The **bottom dock** carries the open-window tabs on the left and a **system
 tray** on the right — all status in one place: CPU/RAM load, a Vista-style
-network indicator (green/amber/grey+X = connected/limited/down), and an HH:MM
+network indicator (green/amber/grey+X = connected/limited/down), a speaker that
+opens the volume mixer (shown when there is a sound card), and an HH:MM
 clock + DD/MM/YY date (`draw_dock`/`tray_poll`/`draw_net_icon` in `wm.c`). The
 top bar keeps only the brand, focused title, and the power icon.
 

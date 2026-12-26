@@ -42,6 +42,7 @@ typedef enum {
     FD_KIND_SOCKET     = 8,   /* TCP or UDP socket (kernel/socket.h)        */
     FD_KIND_DIR        = 9,   /* directory: path + pos (next entry)        */
     FD_KIND_PTY        = 10,  /* one end of a pseudo-terminal (kernel/pty.h) */
+    FD_KIND_SOUND      = 11,  /* /dev/dsp or /dev/mixer (kernel/sound.h)   */
 } fd_kind_t;
 
 /* Pipe ring shared by a reader fd + writer fd.  Allocated by SYS_PIPE;
@@ -72,7 +73,7 @@ typedef struct fd_entry {
     uint32_t  capacity; /* FILE: bytes allocated in *data; size <= capacity */
     uint32_t  pos;      /* current read/seek position                 */
     uint32_t  flags;    /* FD_FLAG_*; per-fd modes (e.g. O_NONBLOCK)  */
-    int       dev_node; /* FD_KIND_BLOCKDEV: devfs node index         */
+    int       dev_node; /* BLOCKDEV: devfs node; SOUND: stream, -1 = mixer */
     int       sock_id;  /* FD_KIND_SOCKET: ksock pool index           */
     uint8_t   dirty;    /* FILE: data differs from on-disk; flush on close */
     uint8_t   writable; /* FILE: opened with O_WRONLY or O_RDWR        */

@@ -45,6 +45,8 @@
 #   HDD_TEST_IMG      CI test HDD      (default: makar-hdd-test.img)
 #   QEMU_DISPLAY      passed to -display for windowed runs (ktest graphical,
 #                     kbtest gui, gui <suite>); e.g. cocoa on macOS, gtk on X11
+#   SOUND             QEMU audio driver for iso/hdd boot (default: what the host
+#                     has); 0 = no sound card
 #   MACHINE           QEMU CPU class for iso/hdd boot (default: QEMU's default):
 #                       PMMX  = Pentium MMX (i586; i686 build #UDs on CMOV)
 #                       P2    = Pentium II  (i686; oldest that runs Makar)
@@ -419,6 +421,27 @@ _net_device_flag() {
     esac
 }
 
+# A sound card, played through whatever the host has.  SOUND=0 leaves it out;
+# SOUND=<driver> picks a QEMU audio driver (see `qemu-system-i386 -audiodev help`).
+_sound_args() {
+    local _drv="${SOUND:-}" _have
+    [ "$_drv" = 0 ] && return 0
+    if [ -z "$_drv" ]; then
+        _drv=none
+        _have=$("$(_host_qemu)" -audiodev help 2>/dev/null) || _have=
+        case "$(uname -s)" in
+            Darwin) _want="coreaudio" ;;
+            *)      _want="pa pipewire sdl alsa" ;;
+        esac
+        for _d in $_want; do
+            printf '%s\n' "$_have" | grep -qx "$_d" && { _drv=$_d; break; }
+        done
+    fi
+    # QEMU does not read PULSE_SERVER itself; under WSL that is the only way there.
+    [ "$_drv" = pa ] && [ -n "${PULSE_SERVER:-}" ] && _drv="pa,server=$PULSE_SERVER"
+    printf -- '-audiodev %s,id=snd0 -device AC97,audiodev=snd0' "$_drv"
+}
+
 _run_qemu_interactive() {
     local _args="$1"
     local _qemu _accel _cpu
@@ -513,6 +536,7 @@ _run_ktest() {
             -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
             -netdev user,id=n0,guestfwd=tcp:10.0.2.100:1234-cmd:$REPO_ROOT/tests/lwip_guestfwd.sh,guestfwd=tcp:10.0.2.100:8080-cmd:$REPO_ROOT/tests/http_fixture.sh \
             $_net_device \
+            -audiodev none,id=snd0 -device AC97,audiodev=snd0 \
             $_accel \
             2>/dev/null </dev/null | tee "$REPO_ROOT/ktest.log" || true
     else
@@ -533,6 +557,7 @@ _run_ktest() {
                      pcnet) echo "-device pcnet,netdev=n0" ;; \
                      *) echo "-device virtio-net-pci,netdev=n0,disable-modern=on,disable-legacy=off,vectors=0" ;; \
                    esac) \
+                 -audiodev none,id=snd0 -device AC97,audiodev=snd0 \
                  $QEMU_ACCEL \
                  2>/dev/null </dev/null | tee /work/ktest.log || true'
     fi
@@ -953,7 +978,7 @@ case "$MODE" in
     _run_qemu_interactive \
         "-drive file=/work/hdd.img,format=raw,if=ide,index=0 \
          -drive file=/work/makar.iso,if=ide,index=2,media=cdrom \
-         -netdev user,id=n0 $(_net_device_flag) \
+         -netdev user,id=n0 $(_net_device_flag) $(_sound_args) \
          -boot order=d -serial stdio"
     ;;
 
@@ -993,7 +1018,7 @@ case "$MODE" in
         "$REPO_ROOT/generate-hdd.sh"
     _run_qemu_interactive \
         "-drive file=/work/$HDD_IMG,format=raw,if=ide,index=0 \
-         -netdev user,id=n0 $(_net_device_flag) \
+         -netdev user,id=n0 $(_net_device_flag) $(_sound_args) \
          -boot c -serial stdio"
     ;;
 

@@ -34,6 +34,8 @@
 #include <kernel/vfs.h>
 #include <kernel/devfs.h>
 #include <kernel/tmpfs.h>
+#include <kernel/sound.h>
+#include <makar_sound.h>
 #include <kernel/asm.h>
 #include <kernel/keyboard.h>
 #include <kernel/surface.h>
@@ -3914,6 +3916,101 @@ static void test_unzip(void)
     ktest_summary();
 }
 
+/* ---------------------------------------------------------------------------
+ * Suite: sound
+ *
+ * The mixer against a card that only records what it is given.
+ * ------------------------------------------------------------------------- */
+static int16_t s_fake_block[SOUND_BLOCK * 2];
+static int     s_fake_submits, s_fake_busy = 1;
+static int16_t *fake_buffer(void) { return s_fake_block; }
+static void     fake_submit(void) { s_fake_submits++; s_fake_busy = 1; }
+static int      fake_queued(void) { return s_fake_busy ? 3 : 0; }
+
+/* Mix one block into s_fake_block; 1 if there was anything to play. */
+static int fake_mix(uint32_t tick)
+{
+    int before = s_fake_submits;
+    preempt_disable();
+    s_fake_busy = 0;
+    sound_tick(tick);
+    s_fake_busy = 1;
+    preempt_enable();
+    return s_fake_submits - before;
+}
+
+static void test_sound(void)
+{
+    ktest_begin("sound", "/dev/dsp: conversion, mixing, volume, close");
+    static const sound_card_t fake = { "fake", fake_buffer, fake_submit, fake_queued };
+    static int16_t pcm[1024 * 2];
+    static uint8_t pcm8[1024];
+    fd_entry_t a, b, m;
+    memset(&a, 0, sizeof(a));
+    memset(&b, 0, sizeof(b));
+    memset(&m, 0, sizeof(m));
+
+    s_fake_busy = 1;
+    const sound_card_t *real = sound_set_card(&fake);
+    int rate = 48000, two = 2, fmt = AFMT_S16_LE, vol = 50 | 100 << 8, slow = 24000;
+    KTEST_ASSERT(sound_open(&a, 0) == 0 && sound_open(&b, 0) == 0 && sound_open(&m, 1) == 0);
+    int old_vol = 0;
+    KTEST_ASSERT(sound_ioctl(&m, SOUND_MIXER_READ_VOLUME, (uint32_t)(uintptr_t)&old_vol) == 0);
+    KTEST_ASSERT(sound_ioctl(&m, SOUND_MIXER_WRITE_VOLUME, (uint32_t)(uintptr_t)&vol) == 0);
+    KTEST_ASSERT(sound_ioctl(&a, SNDCTL_DSP_SPEED, (uint32_t)(uintptr_t)&rate) == 0 && rate == 48000);
+    KTEST_ASSERT(sound_ioctl(&a, SNDCTL_DSP_CHANNELS, (uint32_t)(uintptr_t)&two) == 0 && two == 2);
+    KTEST_ASSERT(sound_ioctl(&a, SNDCTL_DSP_SETFMT, (uint32_t)(uintptr_t)&fmt) == 0);
+    KTEST_ASSERT(sound_ioctl(&b, SNDCTL_DSP_SPEED, (uint32_t)(uintptr_t)&slow) == 0);
+
+    KTEST_ASSERT(fake_mix(1) == 0);                             /* silence: the card may stop */
+    for (int i = 0; i < 1024; i++) {
+        pcm[i * 2] = 1000;
+        pcm[i * 2 + 1] = -1000;
+        pcm8[i] = 128 + 16;                                     /* 4096 as 16 bits */
+    }
+    KTEST_ASSERT(sound_write(&a, pcm, sizeof(pcm)) == (long)sizeof(pcm));
+    KTEST_ASSERT(fake_mix(1) == 1);
+    KTEST_ASSERT(s_fake_block[200] == 500 && s_fake_block[201] == -1000);
+
+    KTEST_ASSERT(sound_write(&b, pcm8, 512) == 512);            /* mono at half the rate */
+    KTEST_ASSERT(fake_mix(1) == 1);
+    KTEST_ASSERT(s_fake_block[200] == (1000 + 4096) / 2 && s_fake_block[201] == 3096);
+    KTEST_ASSERT(fake_mix(1) == 1);
+    KTEST_ASSERT(s_fake_block[200] == 4096 / 2);                /* 1024 frames from 512 */
+    KTEST_ASSERT(fake_mix(1) == 0);
+
+    /* A short sound is still heard after the close. */
+    KTEST_ASSERT(sound_write(&b, pcm8, 64) == 64);
+    sound_close(&b);
+    KTEST_ASSERT(fake_mix(1) == 1 && s_fake_block[100] == 4096 / 2 && s_fake_block[600] == 0);
+
+    /* Volume per program, mute, and the keyboard's volume keys. */
+    sound_stream_t st = { .index = 0 };
+    while (sound_ioctl(&m, SOUND_MIXER_GET_STREAM, (uint32_t)(uintptr_t)&st) == 0 && !st.pid) st.index++;
+    KTEST_ASSERT(st.pid == task_current()->pid && st.volume == 100);
+    st.volume = 50;
+    KTEST_ASSERT(sound_ioctl(&m, SOUND_MIXER_SET_STREAM, (uint32_t)(uintptr_t)&st) == 0);
+    KTEST_ASSERT(sound_write(&a, pcm, sizeof(pcm)) == (long)sizeof(pcm));
+    KTEST_ASSERT(fake_mix(1) == 1 && s_fake_block[200] == 250);
+    keyboard_test_feed(0xE0); keyboard_test_feed(0x20);
+    keyboard_test_feed(0xE0); keyboard_test_feed(0xA0);
+    KTEST_ASSERT(fake_mix(1) == 1 && s_fake_block[200] == 0);   /* muted, still advancing */
+    keyboard_test_feed(0xE0); keyboard_test_feed(0x30);
+    keyboard_test_feed(0xE0); keyboard_test_feed(0xB0);
+    KTEST_ASSERT(sound_ioctl(&m, SOUND_MIXER_READ_VOLUME, (uint32_t)(uintptr_t)&vol) == 0);
+    KTEST_ASSERT(vol == (55 | 100 << 8));
+
+    a.flags = FD_FLAG_NONBLOCK;
+    long n = 0, r;
+    while ((r = sound_write(&a, pcm, sizeof(pcm))) > 0 && n < 100000) n += r;
+    KTEST_ASSERT(r == -11 && n >= 8000 * 4 && sound_poll(&a) == 0);
+    KTEST_ASSERT(sound_ioctl(&a, SNDCTL_DSP_RESET, 0) == 0 && sound_poll(&a) != 0);
+
+    sound_ioctl(&m, SOUND_MIXER_WRITE_VOLUME, (uint32_t)(uintptr_t)&old_vol);
+    sound_close(&a);
+    sound_set_card(real);
+}
+
 /* microhash-ng + /etc/shadow.  Regression for the original microhash, which
  * ignored bytes 16-31 of each block: behind the 16-char salt, any password of
  * 11 chars or fewer verified against any other. */
@@ -3989,6 +4086,10 @@ int ktest_run_all(void)
     total_fail += ktest_fail_count;
 
     test_auth();
+    total_pass += ktest_pass_count;
+    total_fail += ktest_fail_count;
+
+    test_sound();
     total_pass += ktest_pass_count;
     total_fail += ktest_fail_count;
 

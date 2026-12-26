@@ -116,6 +116,7 @@
 #include <kernel/timer.h>
 #include <kernel/vesa_tty.h>
 #include <kernel/serial.h>
+#include <kernel/sound.h>
 #include <kernel/ktest.h>
 #include <kernel/debug.h>   /* KPANIC -- debug panic chord */
 
@@ -314,6 +315,9 @@ typedef uint8_t kc_t;
 #define KC_LSUPER       KC_EXT(0x5B)   /* e0 5b - left Windows/Super  */
 #define KC_RSUPER       KC_EXT(0x5C)   /* e0 5c - right Windows/Super */
 #define KC_MENU         KC_EXT(0x5D)   /* e0 5d - Menu/Application    */
+#define KC_MUTE         KC_EXT(0x20)   /* the volume keys             */
+#define KC_VOL_DOWN     KC_EXT(0x2E)
+#define KC_VOL_UP       KC_EXT(0x30)
 
 /* ===========================================================================
  * Set-1 -> ASCII translation tables (US QWERTY).
@@ -1155,6 +1159,13 @@ static void deliver_kc(kc_t kc, int is_break)
      * Fires immediately: we're halting regardless, so IRQ context is fine. */
     if (!is_break && mod_ctrl && mod_alt && mod_shift && kc == KC_P)
         KPANIC("debug panic chord (Ctrl+Alt+Shift+P)");
+
+    /* The volume keys work whatever is running, and never reach it. */
+    if (kc == KC_MUTE || kc == KC_VOL_DOWN || kc == KC_VOL_UP) {
+        if (!is_break)
+            sound_volume_key(kc == KC_MUTE ? 0 : kc == KC_VOL_UP ? 5 : -5);
+        return;
+    }
 
     /* Scancode passthrough: raw set-1 byte (low7 | 0x80-break) for make AND
      * break, no translation.  e0-extended keys collapse to their low7 (e.g.

@@ -139,6 +139,10 @@ All apps in `/Users/arawn/Makar/src/userspace/` compile to `.elf` files and are 
 - Exit: hold ESC for 4 s, or Ctrl+C (shell observes sigint and force-kills the child)
 - Used by the keyboard-rewrite verification work (PR #124, slice 5b)
 
+### **play.elf** (play.c)
+
+- `play file.wav...` plays WAV files (8/16-bit, mono/stereo); `play -t` a test tone; `play -v [0-100]` shows or sets the volume
+
 ### **wget.elf** (wget.c)
 - Ring-3 HTTP downloader; thin wrapper over the `SYS_WGET` syscall (255)
 - `wget <http://host[:port]/path> [outfile]`; outfile defaults to `/tmp/<basename>`

@@ -316,6 +316,7 @@ character nodes under `/dev`:
 | `/dev/null` | — | the bit bucket: writes discarded, reads EOF |
 | `/dev/zero` | — | reads as zeros, writes discarded |
 | `/dev/random`, `/dev/urandom` | — | random bytes, same source as `getrandom`; writes add entropy |
+| `/dev/dsp`, `/dev/mixer` | — | sound, with Linux's OSS ioctls; present when there is a sound card ([sound](kernel/sound.md)) |
 | `/dev/mouse` | — | read-only text snapshot of the pointer input chain |
 
 The `ttyN` nodes are **always present** (independent of makmux). They are character

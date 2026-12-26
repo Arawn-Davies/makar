@@ -30,6 +30,7 @@
 #include <kernel/syscall.h>
 #include <kernel/acpi.h>
 #include <kernel/pci.h>
+#include <kernel/sound.h>
 void usb_init(void);   /* arch/i386/drivers/usb/usb.h (not on the kernel inc path) */
 #include <kernel/net_drivers.h>
 #include <kernel/net_lwip.h>
@@ -583,6 +584,7 @@ void kernel_main(uint32_t magic, multiboot2_info_t *mbi)
 	rtl8139_register();
 	e1000_register();
 	pcnet_register();
+	ac97_register();
 	pci_init();
 	pci_probe_all();   /* bind registered drivers to scanned devices */
 	KLOG("pci: bus scan complete\n");

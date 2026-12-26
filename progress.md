@@ -209,4 +209,6 @@ Chosen over newlib / an own-libc / an own dynamic linker.  Plan:
   - Files in `/proc` lost their last byte when read into a buffer of exactly their size, so musl saw `/bin/s` as every user's shell. Test: ktest `procfs_tasks`.
   - `/tmp` and the live CD's home directories had no directories: `mkdir` did nothing and `ls` of a missing one listed something else. They have now, and `rename` works. Test: ktest `tmpfs`.
   - `sh.elf` ignored redirections on builtins (`pwd > file`), and `read` always read the keyboard. It has `kill` and `whoami` now. Test: `src/userspace/sh-test.sh`.
+- [x] **T72** — Sound. `/dev/dsp` and `/dev/mixer` with Linux's OSS calls, eight streams mixed in the kernel, an AC'97 driver (`drivers/sound/`, `docs/kernel/sound.md`). Doom has its effects and music (`doomgeneric-makar/fm_music.c`). Volume per program in the tray and in Settings, the keyboard's volume keys, `play.elf` for WAV files. `run.sh` adds a card to QEMU (`SOUND=0` leaves it out). Tests: ktest `sound`, shell-smoke `play-tone`.
+- [ ] **T73** — Intel HD Audio, for PCs newer than about 2005.
 - [ ] **T36** — Compile against musl inside Makar, and publish the toolchain → GHCR (parked)

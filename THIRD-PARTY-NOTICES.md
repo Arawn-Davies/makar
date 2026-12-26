@@ -11,7 +11,7 @@ kept as separate, independently-licensed *programs* (e.g. `doom.elf`) and are
 
 | Project | Licence | Source | In-tree licence | Used for |
 |---------|---------|--------|-----------------|----------|
-| **doomgeneric** (ozkl) | GPLv2 | https://github.com/ozkl/doomgeneric | `vendor/doomgeneric/LICENSE` | Portable DOOM port → `doom.elf` (Makar backend in `src/userspace/doomgeneric_makar.c`) |
+| **doomgeneric** (ozkl) | GPLv2 | https://github.com/ozkl/doomgeneric | `vendor/doomgeneric/LICENSE` | Portable DOOM port → `doom.elf` (Makar backend, including its sound and music code, in `src/userspace/doomgeneric-makar/`, under the same licence) |
 | **DOOM** (id Software) | GPLv2 | https://github.com/id-Software/DOOM | (as above) | The DOOM engine wrapped by doomgeneric |
 | **TinyCC** | LGPLv2.1 | https://repo.or.cz/tinycc.git | `vendor/tinycc/COPYING` | In-OS C compiler `tcc.elf` |
 | **lwIP** | BSD-3-Clause | https://github.com/lwip-tcpip/lwip | `vendor/lwip/COPYING` | TCP/IP stack |

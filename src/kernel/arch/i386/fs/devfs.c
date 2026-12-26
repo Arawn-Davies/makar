@@ -7,6 +7,7 @@
 #include <kernel/ide.h>
 #include <kernel/partition.h>
 #include <kernel/pty.h>
+#include <kernel/sound.h>
 #include <kernel/random.h>
 #include <kernel/tty.h>
 #include <kernel/vtty.h>
@@ -28,6 +29,8 @@ typedef enum {
     DEV_CTTY,       /* /dev/tty -- whichever terminal the caller is on */
     DEV_PTMX,       /* /dev/ptmx -- each open makes a new pty */
     DEV_PTS,        /* /dev/pts/N -- that pty's other end, while it exists */
+    DEV_DSP,        /* /dev/dsp -- each open is a stream to the sound card */
+    DEV_MIXER,      /* /dev/mixer -- its volume */
 } dev_kind_t;
 
 #define MOUSE_SNAP_CAP  256u   /* /dev/mouse snapshot upper bound */
@@ -143,6 +146,11 @@ void devfs_init(void)
     add_node("random",  0, DEV_RANDOM, 0, 0, 0);
     add_node("urandom", 0, DEV_RANDOM, 0, 0, 0);
 
+    if (sound_card()) {
+        add_node("dsp",   0, DEV_DSP, 0, 0, 0);
+        add_node("mixer", 0, DEV_MIXER, 0, 0, 0);
+    }
+
     add_node("tty",  0, DEV_CTTY, 0, 0, 0);
     add_node("ptmx", 0, DEV_PTMX, 0, 0, 0);
     for (int i = 0; i < PTY_MAX; i++) {
@@ -161,13 +169,15 @@ static int node_visible(const dev_node_t *n)
     return n->kind != DEV_PTS || pty_exists(n->drive);
 }
 
-int devfs_open_tty(int idx, fd_entry_t *e, int ctty)
+int devfs_open_stream(int idx, fd_entry_t *e, int ctty)
 {
     if (idx < 0 || idx >= s_count) return 1;
     switch (s_nodes[idx].kind) {
     case DEV_CTTY: return tty_open_current(e);
     case DEV_PTMX: return pty_open_master(e);
     case DEV_PTS:  return pty_open_slave(e, s_nodes[idx].drive, ctty);
+    case DEV_DSP:   return sound_open(e, 0);
+    case DEV_MIXER: return sound_open(e, 1);
     default:       return 1;
     }
 }

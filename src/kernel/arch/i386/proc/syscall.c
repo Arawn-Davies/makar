@@ -38,6 +38,7 @@
 #include <kernel/shell.h>
 #include <kernel/vfs.h>
 #include <kernel/devfs.h>
+#include <kernel/sound.h>
 #include <kernel/pagecache.h>
 #include <kernel/video.h>
 #include <kernel/heap.h>
@@ -399,6 +400,8 @@ static long syscall_fd_write(int fd, const char *buf, uint32_t len)
                           (e->flags & FD_FLAG_NONBLOCK) ? KSOCK_NONBLOCK : 0);
     } else if (e->kind == FD_KIND_PTY) {
         return tty_write(e, buf, len);
+    } else if (e->kind == FD_KIND_SOUND) {
+        return sound_write(e, buf, len);
     }
     return -1;   /* directories */
 }
@@ -1407,8 +1410,8 @@ static void syscall_run(registers_t *regs)
         if (dev_node >= 0) {
             fd_entry_t *de = cur->fd_table->slots[fd];
             memset(de, 0, sizeof(*de));
-            int rc = devfs_open_tty(dev_node, de, !(flags & O_NOCTTY));
-            if (rc == 1) {                      /* not a terminal */
+            int rc = devfs_open_stream(dev_node, de, !(flags & O_NOCTTY));
+            if (rc == 1) {                      /* addressed by byte */
                 de->kind     = FD_KIND_BLOCKDEV;
                 de->size     = dev_sz;
                 de->dev_node = dev_node;
@@ -1799,8 +1802,14 @@ static void syscall_run(registers_t *regs)
     }
     case SYS_IOCTL: {
         fd_entry_t *e = fd_get(task_current()->fd_table, (int)regs->ebx);
-        regs->eax = e ? (uint32_t)tty_ioctl(e, regs->ecx, regs->edx)
-                      : (uint32_t)-9;                 /* -EBADF */
+        if (!e)
+            regs->eax = (uint32_t)-9;                 /* -EBADF */
+        else if (e->kind == FD_KIND_SOUND && regs->ecx != FIONBIO)
+            /* These numbers contain the size of what edx points at. */
+            regs->eax = uaccess_ok(regs->edx, (regs->ecx >> 16) & 0x3FFFu, 1)
+                      ? (uint32_t)sound_ioctl(e, regs->ecx, regs->edx) : (uint32_t)-14;
+        else
+            regs->eax = (uint32_t)tty_ioctl(e, regs->ecx, regs->edx);
         break;
     }
     case SYS_FUTEX:                   /* single-threaded: locks never contend */
