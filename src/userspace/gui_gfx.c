@@ -104,16 +104,30 @@ void gfx_blit_scaled(gfx_surface *dst, int dx, int dy, int dw, int dh,
 {
     if (!dst || !dst->px || !src || !src->px || dw <= 0 || dh <= 0) return;
     if (src->w <= 0 || src->h <= 0) return;
+    int x0 = dx < 0 ? -dx : 0, x1 = dst->w - dx < dw ? dst->w - dx : dw;
+    if (x0 >= x1) return;
+    /* A maximised game goes through here every frame, so there is no division per
+     * pixel: `sx` is xx * src->w / dw, kept up to date by its remainder. */
+    int step = src->w / dw, rest = src->w % dw, last = -1;
+    const gfx_u32 *drawn = 0;
     for (int yy = 0; yy < dh; yy++) {
         int ddy = dy + yy;
         if (ddy < 0 || ddy >= dst->h) continue;
         int ssy = yy * src->h / dh;
-        const gfx_u32 *srow = &src->px[(unsigned)ssy * src->w];
-        gfx_u32 *drow = &dst->px[(unsigned)ddy * dst->w];
-        for (int xx = 0; xx < dw; xx++) {
-            int ddx = dx + xx;
-            if (ddx < 0 || ddx >= dst->w) continue;
-            drow[ddx] = srow[xx * src->w / dw];
+        gfx_u32 *out = &dst->px[(unsigned)ddy * dst->w + dx + x0];
+        if (ssy == last) {                      /* the same source row again */
+            for (int n = 0; n < x1 - x0; n++) out[n] = drawn[n];
+            continue;
         }
+        const gfx_u32 *srow = &src->px[(unsigned)ssy * src->w];
+        int sx = x0 * src->w / dw, rem = x0 * src->w % dw;
+        for (int n = 0; n < x1 - x0; n++) {
+            out[n] = srow[sx];
+            sx += step;
+            rem += rest;
+            if (rem >= dw) { rem -= dw; sx++; }
+        }
+        last = ssy;
+        drawn = out;
     }
 }

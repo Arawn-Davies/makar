@@ -188,6 +188,29 @@ static void test_string(void)
 {
     ktest_begin("string", "freestanding libc string ops (strlen/strcmp/strncmp/memset/strcpy)");
 
+    /* Every length and alignment around a word, with guards, against plain loops. */
+    {
+        static unsigned char src[32], got[32], want[32];
+        int bad = 0;
+        for (unsigned int i = 0; i < 32; i++) src[i] = (unsigned char)(i * 7 + 1);
+        for (unsigned int from = 0; from < 5; from++)
+            for (unsigned int to = 0; to < 9; to++)
+                for (unsigned int n = 0; n < 19; n++) {
+                    for (unsigned int i = 0; i < 32; i++) got[i] = want[i] = src[i];
+                    for (unsigned int i = 0; i < n; i++) want[to + i] = src[from + i];
+                    memmove(got + to, got + from, n);       /* overlapping, both ways */
+                    bad += memcmp(got, want, 32) != 0;
+                    for (unsigned int i = 0; i < 32; i++) got[i] = want[i] = 0xEE;
+                    for (unsigned int i = 0; i < n; i++) want[to + i] = src[from + i];
+                    memcpy(got + to, src + from, n);
+                    bad += memcmp(got, want, 32) != 0;
+                    for (unsigned int i = 0; i < n; i++) want[to + i] = 0x9A;
+                    memset(got + to, 0x19A, n);
+                    bad += memcmp(got, want, 32) != 0;
+                }
+        KTEST_ASSERT(bad == 0);
+    }
+
     KTEST_ASSERT(strlen("hello") == 5);
     KTEST_ASSERT(strlen("") == 0);
 

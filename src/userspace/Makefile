@@ -139,6 +139,10 @@ mxterm.elf: crt0.o mxterm.o vt100.o gui_glyph.o gui_gfx.o gui_ui.o makx.o
 mxfiles.elf: crt0.o mxfiles.o gui_gfx.o gui_ui.o gui_browser.o makx.o
 	$(LD) $(LDFLAGS) -o $@ $^
 
+# Everything on the desktop is drawn by this; the debug build's -O0 would show.
+# Not every program that uses it has a memcpy for GCC to turn loops into.
+gui_gfx.o: CFLAGS += -O2 -fno-tree-loop-distribute-patterns
+
 mxedit.elf: crt0.o mxedit.o gui_gfx.o gui_ui.o gui_browser.o makx.o libc.a
 	$(LD) $(LDFLAGS) -o $@ $^
 
@@ -189,8 +193,8 @@ $(DOOM_DIR)/%.o: $(DOOM_DIR)/%.c
 $(DGM_DIR)/%.o: $(DGM_DIR)/%.c
 	$(CC) $(DOOM_CFLAGS) -c -o $@ $<
 
-# Synthesis every frame; the debug build's -O0 would show.
-$(DGM_DIR)/fm_music.o: DOOM_CFLAGS += -O2
+# A game; the debug build's -O0 would show.
+$(DOOM_OBJ) $(DGM_OBJ): DOOM_CFLAGS += -O2
 
 # Link via the gcc driver so -lgcc (64-bit math helpers) resolves.  makx.o adds
 # the (dormant unless `-makx` is passed) windowed makx-client backend; Doom's

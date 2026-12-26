@@ -150,8 +150,28 @@ static void handle_input(void)
     }
 }
 
+/* Doom also calls DG_DrawFrame when no game step has passed since the last one.
+ * Each pixel of its picture is doubled, so a quarter of them tells. */
+static int same_as_last(void)
+{
+    static unsigned int last[DOOMGENERIC_RESX / 2 * (DOOMGENERIC_RESY / 2)];
+    unsigned int *l = last, changed = 0;
+    for (unsigned int y = 0; y < DOOMGENERIC_RESY; y += 2) {
+        const unsigned int *p = (const unsigned int *)DG_ScreenBuffer + y * DOOMGENERIC_RESX;
+        for (unsigned int x = 0; x < DOOMGENERIC_RESX; x += 2, l++) {
+            changed |= *l ^ p[x];
+            *l = p[x];
+        }
+    }
+    return !changed;
+}
+
 void DG_DrawFrame(void)
 {
+    if (same_as_last()) {
+        handle_input();
+        return;
+    }
     if (fullfb && fullfb != (unsigned int *)-1) {
         for (unsigned int y = 0; y < DOOMGENERIC_RESY; y++)
             memcpy(fullfb + off_x + (off_y + y) * FB_W,

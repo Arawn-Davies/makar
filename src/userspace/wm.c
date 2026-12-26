@@ -851,7 +851,8 @@ static void draw_window_frame(int i)
     gfx_outline(&scr, w->x-3, w->y-3, w->w+6, w->h+6, COL_BORDER);
     gfx_outline(&scr, w->x-2, w->y-2, w->w+4, w->h+4, border);
     gfx_outline(&scr, w->x-1, w->y-1, w->w+2, w->h+2, border);
-    gfx_fill(&scr, w->x, w->y, w->w, w->h, COL_WIN);
+    if (w->sid<0 || w->resizable) gfx_fill(&scr, w->x, w->y, w->w, w->h, COL_WIN);
+    else gfx_outline(&scr, w->x, w->y, w->w, w->h, COL_WIN);     /* its picture fills the rest */
     gfx_fill(&scr, w->x, w->y, w->w, TH, focused?COL_TITLE:COL_TITLE_U);
     gfx_fill(&scr, w->x, w->y+TH-2, w->w, 2, COL_TITLE2);
     gfx_str_clip(&scr, w->x+10, w->y+(TH-8)/2, w->title, 0xFFFFFF, btn_min_x(w)-6);
@@ -888,7 +889,11 @@ static void draw_window_frame(int i)
             if (dw==W[i].surf.w && dh==W[i].surf.h && dw==cw && dh==ch){
                 gfx_blit(&scr, cx, cy, &W[i].surf, 0,0, cw, ch);
             } else {
-                gfx_fill(&scr, cx, cy, cw, ch, RGB(0,0,0));    /* letterbox */
+                /* letterbox: only the bars, the picture covers the rest */
+                gfx_fill(&scr, cx, cy, cw, oy-cy, RGB(0,0,0));
+                gfx_fill(&scr, cx, oy+dh, cw, cy+ch-oy-dh, RGB(0,0,0));
+                gfx_fill(&scr, cx, oy, ox-cx, dh, RGB(0,0,0));
+                gfx_fill(&scr, ox+dw, oy, cx+cw-ox-dw, dh, RGB(0,0,0));
                 gfx_blit_scaled(&scr, ox, oy, dw, dh, &W[i].surf);
             }
         }
@@ -905,6 +910,16 @@ static int in_max  (swin *w,int px,int py){ return in_btn(btn_max_x(w),  btn_y(w
 static int in_close(swin *w,int px,int py){ return in_btn(btn_close_x(w),btn_y(w),px,py); }
 static int in_titlebar(swin *w,int px,int py){ return in_rect(px,py,w->x,w->y,btn_min_x(w)-w->x,TH); }
 static int in_resize(swin *w,int px,int py){ return in_rect(px,py,w->x+w->w-18,w->y+w->h-18,20,20); }
+/* Place in zorder of the topmost maximised window, which hides all below it; -1. */
+static int covering_window(void)
+{
+    for (int j=znum-1;j>=0;j--){
+        swin *w=&W[zorder[j]];
+        if (w->in_use && !w->minimized && w->maximized && w->x<=0 && w->y<=MENU_H &&
+            w->x+w->w>=(int)FBW && w->y+w->h>=(int)FBH-DOCK_H) return j;
+    }
+    return -1;
+}
 static int in_client(swin *w,int px,int py){ return in_rect(px,py,client_x(w),client_y(w),client_w(w),client_h(w)); }
 
 static int hit_window(int px,int py)
@@ -2078,11 +2093,15 @@ int main(int argc, char **argv, char **envp)
 
         if (g_dirty){
             /* ---- recompose the WHOLE back buffer (cheap, cacheable RAM) ---- */
-            if (g_has_wp) gfx_blit_scaled(&scr,0,0,(int)FBW,(int)FBH,&g_wallpaper);
-            else          gfx_fill(&scr,0,0,(int)FBW,(int)FBH,COL_DESK);
-            gfx_str(&scr,8,MENU_H+6,"Makar desktop -- click an icon; drag a title bar; click a window to focus",RGB(0x90,0xa0,0xb5));
-            draw_icons();
-            for (int j=0;j<znum;j++){ int i=zorder[j]; if(!W[i].in_use || W[i].minimized) continue; draw_window_frame(i); }
+            int from=covering_window();         /* nothing below it can be seen */
+            if (from<0){
+                if (g_has_wp) gfx_blit_scaled(&scr,0,0,(int)FBW,(int)FBH,&g_wallpaper);
+                else          gfx_fill(&scr,0,0,(int)FBW,(int)FBH,COL_DESK);
+                gfx_str(&scr,8,MENU_H+6,"Makar desktop -- click an icon; drag a title bar; click a window to focus",RGB(0x90,0xa0,0xb5));
+                draw_icons();
+                from=0;
+            }
+            for (int j=from;j<znum;j++){ int i=zorder[j]; if(!W[i].in_use || W[i].minimized) continue; draw_window_frame(i); }
             draw_dock();
             draw_menubar();
             draw_tray_menu();

@@ -1,19 +1,18 @@
 /*
  * string.c -- userspace string / memory helpers.  See string.h.
  *
- * Byte-at-a-time implementations.  Word-at-a-time is a tempting next
- * step, but TCC (the headline consumer of this shim) is bounded by
- * tokenisation latency, not memcpy throughput; the simpler code is
- * easier to audit and saves <50 LoC of word-alignment dance.
+ * memcpy and memset use the CPU's string instructions, because the desktop and
+ * games push whole frames through them; the rest work a byte at a time.
  */
 #include "string.h"
 #include "errno.h"   /* errno code names for strerror() */
 
 void *memcpy(void *dst, const void *src, string_size_t n)
 {
-    unsigned char       *d = (unsigned char *)dst;
-    const unsigned char *s = (const unsigned char *)src;
-    for (string_size_t i = 0; i < n; i++) d[i] = s[i];
+    void *d = dst;
+    string_size_t words = n / 4, rest = n % 4;
+    __asm__ volatile ("rep movsl" : "+D"(d), "+S"(src), "+c"(words) : : "memory");
+    __asm__ volatile ("rep movsb" : "+D"(d), "+S"(src), "+c"(rest) : : "memory");
     return dst;
 }
 
@@ -22,8 +21,8 @@ void *memmove(void *dst, const void *src, string_size_t n)
     unsigned char       *d = (unsigned char *)dst;
     const unsigned char *s = (const unsigned char *)src;
     if (d == s || n == 0) return dst;
-    if (d < s) {
-        for (string_size_t i = 0; i < n; i++) d[i] = s[i];
+    if (d < s || d >= s + n) {
+        return memcpy(dst, src, n);     /* copies upwards, so overlap is safe */
     } else {
         for (string_size_t i = n; i > 0; i--) d[i - 1] = s[i - 1];
     }
@@ -32,9 +31,11 @@ void *memmove(void *dst, const void *src, string_size_t n)
 
 void *memset(void *dst, int c, string_size_t n)
 {
-    unsigned char       *d = (unsigned char *)dst;
-    unsigned char        b = (unsigned char)c;
-    for (string_size_t i = 0; i < n; i++) d[i] = b;
+    void *d = dst;
+    string_size_t words = n / 4, rest = n % 4;
+    unsigned int fill = (unsigned char)c * 0x01010101u;
+    __asm__ volatile ("rep stosl" : "+D"(d), "+c"(words) : "a"(fill) : "memory");
+    __asm__ volatile ("rep stosb" : "+D"(d), "+c"(rest) : "a"(fill) : "memory");
     return dst;
 }
 
