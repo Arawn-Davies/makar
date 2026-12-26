@@ -36,5 +36,7 @@ void sound_volume_key(int step);
 
 /* Registers the AC'97 driver (Intel ICH and what QEMU and VirtualBox emulate). */
 void ac97_register(void);
+/* And the one for Intel HD Audio, in PCs since about 2005. */
+void hda_register(void);
 
 #endif /* _KERNEL_SOUND_H */

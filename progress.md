@@ -211,5 +211,5 @@ Chosen over newlib / an own-libc / an own dynamic linker.  Plan:
   - `sh.elf` ignored redirections on builtins (`pwd > file`), and `read` always read the keyboard. It has `kill` and `whoami` now. Test: `src/userspace/sh-test.sh`.
 - [x] **T72** — Sound. `/dev/dsp` and `/dev/mixer` with Linux's OSS calls, eight streams mixed in the kernel, an AC'97 driver (`drivers/sound/`, `docs/kernel/sound.md`). Doom has its effects and music (`doomgeneric-makar/fm_music.c`). Volume per program in the tray and in Settings, the keyboard's volume keys, `play.elf` for WAV files. `run.sh` adds a card to QEMU (`SOUND=0` leaves it out). Tests: ktest `sound`, shell-smoke `play-tone`.
 - [x] **T74** — Drawing speed. `memcpy` and `memset` copied a byte at a time, in the kernel and in programs; they use string instructions. Scaling a window has no division per pixel, the desktop skips what a maximised window hides, and Doom sends only frames that changed. A maximised Doom frame takes the desktop about a twentieth of the time. Test: ktest `string`.
-- [ ] **T73** — Intel HD Audio, for PCs newer than about 2005.
+- [x] **T73** — Intel HD Audio (`drivers/sound/hda.c`), for PCs newer than about 2005. Tried in QEMU only, not on a real PC. Test: `SOUND_CARD=hda ./run.sh iso test`.
 - [ ] **T36** — Compile against musl inside Makar, and publish the toolchain → GHCR (parked)

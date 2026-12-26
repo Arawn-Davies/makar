@@ -31,7 +31,8 @@ int  pci_probe_all(void);                            /* returns devices bound */
 ```
 
 Boot order: drivers register (`ide_pci_register`, `virtio_net_register`,
-`rtl8139_register`, `e1000_register`, `pcnet_register`), then `pci_init()` scans,
+`rtl8139_register`, `e1000_register`, `pcnet_register`, `ac97_register`,
+`hda_register`), then `pci_init()` scans,
 then `pci_probe_all()` binds.
 
 ## Config + BAR helpers (for bound drivers)

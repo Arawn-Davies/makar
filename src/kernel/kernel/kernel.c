@@ -585,6 +585,7 @@ void kernel_main(uint32_t magic, multiboot2_info_t *mbi)
 	e1000_register();
 	pcnet_register();
 	ac97_register();
+	hda_register();
 	pci_init();
 	pci_probe_all();   /* bind registered drivers to scanned devices */
 	KLOG("pci: bus scan complete\n");

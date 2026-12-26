@@ -213,6 +213,7 @@ a display backend.
 | `MAKAR_HDD_TEST_SIZE_MB` | `96` | test HDD image size |
 | `MAKAR_USE_KVM` | `0` | opt into KVM if `/dev/kvm` is usable |
 | `SOUND` | what the host has | QEMU audio driver for `iso boot` and `hdd boot`; `0` for no sound card |
+| `SOUND_CARD` | `ac97` | `hda` for Intel HD Audio; also used by the test runs |
 | `QEMU_DISPLAY` | unset | display backend for visible runs |
 | `KERNEL_ARGS` | unset | extra kernel command-line args for supported paths |
 

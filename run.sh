@@ -47,6 +47,7 @@
 #                     kbtest gui, gui <suite>); e.g. cocoa on macOS, gtk on X11
 #   SOUND             QEMU audio driver for iso/hdd boot (default: what the host
 #                     has); 0 = no sound card
+#   SOUND_CARD        ac97 (default) or hda; for the tests too
 #   MACHINE           QEMU CPU class for iso/hdd boot (default: QEMU's default):
 #                       PMMX  = Pentium MMX (i586; i686 build #UDs on CMOV)
 #                       P2    = Pentium II  (i686; oldest that runs Makar)
@@ -439,7 +440,15 @@ _sound_args() {
     fi
     # QEMU does not read PULSE_SERVER itself; under WSL that is the only way there.
     [ "$_drv" = pa ] && [ -n "${PULSE_SERVER:-}" ] && _drv="pa,server=$PULSE_SERVER"
-    printf -- '-audiodev %s,id=snd0 -device AC97,audiodev=snd0' "$_drv"
+    printf -- '-audiodev %s,id=snd0 %s' "$_drv" "$(_sound_card)"
+}
+
+# SOUND_CARD=hda gives the guest Intel HD Audio instead of AC'97.
+_sound_card() {
+    case "${SOUND_CARD:-ac97}" in
+        hda) printf -- '-device intel-hda -device hda-output,audiodev=snd0' ;;
+        *)   printf -- '-device AC97,audiodev=snd0' ;;
+    esac
 }
 
 _run_qemu_interactive() {
@@ -536,11 +545,11 @@ _run_ktest() {
             -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
             -netdev user,id=n0,guestfwd=tcp:10.0.2.100:1234-cmd:$REPO_ROOT/tests/lwip_guestfwd.sh,guestfwd=tcp:10.0.2.100:8080-cmd:$REPO_ROOT/tests/http_fixture.sh \
             $_net_device \
-            -audiodev none,id=snd0 -device AC97,audiodev=snd0 \
+            -audiodev none,id=snd0 $(_sound_card) \
             $_accel \
             2>/dev/null </dev/null | tee "$REPO_ROOT/ktest.log" || true
     else
-        _drun --as-root --env "QEMU_ACCEL=$_accel" --env "KTEST_ISO_NAME=$_iso" --env "KTEST_TIMEOUT=$_ktest_secs" --env "NET_DEVICE=${NET_DEVICE:-virtio}" -- \
+        _drun --as-root --env "QEMU_ACCEL=$_accel" --env "KTEST_ISO_NAME=$_iso" --env "KTEST_TIMEOUT=$_ktest_secs" --env "NET_DEVICE=${NET_DEVICE:-virtio}" --env "SOUND_CARD_ARGS=$(_sound_card)" -- \
             'timeout "$KTEST_TIMEOUT" qemu-system-i386 \
                  -cdrom /work/$KTEST_ISO_NAME \
                  -drive file=/work/ktest-scratch.img,format=raw,if=ide,index=0 \
@@ -557,7 +566,7 @@ _run_ktest() {
                      pcnet) echo "-device pcnet,netdev=n0" ;; \
                      *) echo "-device virtio-net-pci,netdev=n0,disable-modern=on,disable-legacy=off,vectors=0" ;; \
                    esac) \
-                 -audiodev none,id=snd0 -device AC97,audiodev=snd0 \
+                 -audiodev none,id=snd0 $SOUND_CARD_ARGS \
                  $QEMU_ACCEL \
                  2>/dev/null </dev/null | tee /work/ktest.log || true'
     fi
