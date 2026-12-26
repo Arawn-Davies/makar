@@ -351,6 +351,7 @@ static int backend_cd(vfs_mount_t *m, const char *p)
     switch (m->backend) {
     case VFS_BACKEND_EXT2:  r = ext2_cd(p); break;
     case VFS_BACKEND_FAT32: r = fat32_cd(p); break;
+    case VFS_BACKEND_TMPFS: r = tmpfs_is_dir(m->drive, p) ? 0 : -1; break;
     default:                r = 0; break;   /* flat backends accept any "/X" */
     }
     if (_dk) vfs_fs_unlock();
@@ -520,6 +521,7 @@ static int backend_delete_dir(vfs_mount_t *m, const char *p)
     switch (m->backend) {
     case VFS_BACKEND_EXT2:  r = ext2_delete_dir(p); break;
     case VFS_BACKEND_FAT32: r = fat32_delete_dir(p); break;
+    case VFS_BACKEND_TMPFS: r = tmpfs_rmdir(m->drive, p); break;
     default: r = -1; break;
     }
     if (_dk) vfs_fs_unlock();
@@ -1243,6 +1245,7 @@ int vfs_cd(const char *path)
     switch (m->backend) {
     case VFS_BACKEND_EXT2:
     case VFS_BACKEND_FAT32:
+    case VFS_BACKEND_TMPFS:
         if (backend_cd(m, drv) != 0) {
             t_writestring("cd: directory not found\n"); return -1;
         }
@@ -1255,7 +1258,6 @@ int vfs_cd(const char *path)
     case VFS_BACKEND_PROCFS:
     case VFS_BACKEND_DEVFS:
     case VFS_BACKEND_LOGFS:
-    case VFS_BACKEND_TMPFS:
         /* Synthetic backends are flat: only the mount root itself is a dir. */
         if (drv[0] == '/' && drv[1] == '\0') {
             strncpy(cwd, abs, VFS_PATH_MAX - 1); cwd[VFS_PATH_MAX - 1] = '\0';
@@ -1477,6 +1479,9 @@ int vfs_rename(const char *old_path, const char *new_path)
     else if (s_mounts[oi].backend == VFS_BACKEND_FAT32)
         r = fat32_file_exists(old_drv) ? fat32_rename_file(old_drv, new_drv)
                                        : fat32_rename_dir(old_drv, new_drv);
+    else if (s_mounts[oi].backend == VFS_BACKEND_TMPFS &&
+             s_mounts[oi].drive == s_mounts[ni].drive)
+        r = tmpfs_rename(s_mounts[oi].drive, old_drv, new_drv);
     vfs_fs_unlock();
     return r;
 }
@@ -1569,6 +1574,7 @@ int vfs_stat(const char *path, vfs_stat_info_t *out)
         out->size = got; out->kind = VFS_STAT_FILE; return 0;
     }
     case VFS_BACKEND_TMPFS: {
+        if (tmpfs_is_dir(m->drive, drv)) { out->kind = VFS_STAT_DIR; return 0; }
         long sz = tmpfs_size(m->drive, drv);
         if (sz < 0) return -1;
         out->size = (uint32_t)sz; out->kind = VFS_STAT_FILE; return 0;

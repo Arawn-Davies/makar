@@ -207,4 +207,5 @@ Chosen over newlib / an own-libc / an own dynamic linker.  Plan:
 - [x] **T70** — Users with limited rights. A task that gives up root (`setuid`) may change only its home and `/tmp`, can't read `/root`, other homes, `/etc/shadow` or disks, and can't make Makar's administrative calls (`proc/cred.c`, `docs/kernel/auth.md`). `/etc/passwd` and `/etc/group` come from `/etc/shadow`. Ptys have owners. Tests: `linuxtest`, ktest `auth`.
 - [x] **T71** — Faults the SSH server brought out:
   - Files in `/proc` lost their last byte when read into a buffer of exactly their size, so musl saw `/bin/s` as every user's shell. Test: ktest `procfs_tasks`.
+  - `/tmp` and the live CD's home directories had no directories: `mkdir` did nothing and `ls` of a missing one listed something else. They have now, and `rename` works. Test: ktest `tmpfs`.
 - [ ] **T36** — Compile against musl inside Makar, and publish the toolchain → GHCR (parked)

@@ -2456,6 +2456,8 @@ static void syscall_run(registers_t *regs)
     case SYS_MKDIR: {
         const char *path = (const char *)(uintptr_t)regs->ebx;
         if (!path) { regs->eax = (uint32_t)-1; break; }
+        vfs_stat_info_t si;
+        if (vfs_stat(path, &si) == 0) { regs->eax = (uint32_t)-17; break; }   /* -EEXIST */
         regs->eax = (vfs_mkdir(path) == 0) ? 0 : (uint32_t)-1;
         break;
     }
@@ -2848,7 +2850,9 @@ static void syscall_run(registers_t *regs)
         char *buf = (char *)regs->ebx;
         uint32_t size = regs->ecx;
         if (!buf || size == 0) { regs->eax = (uint32_t)-1; break; }
-        const char *u = task_is_admin(NULL) ? auth_current_user() : task_current()->user;
+        /* Without a name of its own, a session belongs to the console's user. */
+        const char *u = task_current()->user;
+        if (!u[0] && task_is_admin(NULL)) u = auth_current_user();
         if (!u) u = "user";
         uint32_t slen = 0;
         while (u[slen]) slen++;

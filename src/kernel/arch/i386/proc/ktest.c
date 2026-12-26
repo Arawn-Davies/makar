@@ -1048,6 +1048,22 @@ static void test_tmpfs(void)
     KTEST_ASSERT(vfs_delete_file("/tmp/probe.bin") == 0);
     KTEST_ASSERT(vfs_file_exists("/tmp/probe.bin") == 0);
 
+    /* Directories: made first, listed one level at a time, removed when empty. */
+    KTEST_ASSERT(vfs_write_file("/tmp/kd/a", "x", 1) != 0);
+    KTEST_ASSERT(vfs_mkdir("/tmp/kd") == 0);
+    KTEST_ASSERT(vfs_mkdir("/tmp/kd") != 0);
+    KTEST_ASSERT(vfs_stat("/tmp/kd", &st) == 0 && st.kind == VFS_STAT_DIR);
+    KTEST_ASSERT(vfs_write_file("/tmp/kd/a", "x", 1) == 0);
+    KTEST_ASSERT(vfs_write_file("/tmp/kd", "x", 1) != 0);
+    KTEST_ASSERT(vfs_delete_dir("/tmp/kd") != 0);
+    KTEST_ASSERT(vfs_rename("/tmp/kd", "/tmp/kd/in") != 0);
+    KTEST_ASSERT(vfs_rename("/tmp/kd", "/tmp/kdir2") == 0);
+    KTEST_ASSERT(vfs_file_exists("/tmp/kdir2/a") == 1 && vfs_file_exists("/tmp/kd/a") == 0);
+    KTEST_ASSERT(vfs_rename("/tmp/kdir2", "/tmp/kd") == 0);
+    KTEST_ASSERT(vfs_delete_file("/tmp/kd/a") == 0);
+    KTEST_ASSERT(vfs_delete_dir("/tmp/kd") == 0);
+    KTEST_ASSERT(vfs_stat("/tmp/kd", &st) != 0);
+
     /* Dynamic file records: more than the historical 16-slot table should
      * work, and deleting them should release the records again. */
     char path[] = "/tmp/many-00.tmp";
@@ -2040,6 +2056,12 @@ static void test_procfs_tasks(void)
     char buf[1024];
     uint32_t got = 0;
     KTEST_ASSERT(vfs_read_file("/proc/tasks", buf, sizeof(buf) - 1, &got) == 0);
+    /* A buffer of exactly the file's size gets all of it. */
+    char users[256];
+    uint32_t len = 0, got2 = 0;
+    KTEST_ASSERT(vfs_read_file("/proc/passwd", users, sizeof(users), &len) == 0);
+    KTEST_ASSERT(vfs_read_file("/proc/passwd", users, len, &got2) == 0);
+    KTEST_ASSERT(got2 == len && len > 0 && users[len - 1] == '\n');
     KTEST_ASSERT(got > 0);
     if (got >= sizeof(buf)) got = sizeof(buf) - 1;
     buf[got] = '\0';

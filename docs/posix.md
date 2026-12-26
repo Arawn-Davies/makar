@@ -90,7 +90,8 @@ read-only ISO9660, so the kernel overlays **tmpfs at the home directories**
 (`/root`, `/home`, `/home/user`) too — home writes (`~/.mxrc` etc.) succeed in
 RAM for the session, Ubuntu-live style; on an installed ext2/FAT32 root the real,
 persistent home is used. tmpfs is multi-instance (one namespace per mount), so
-these overlays never alias `/tmp`.
+these overlays never alias `/tmp`. It has directories, but like every Makar file
+system it stores no owners or modes.
 
 ## Memory APIs
 

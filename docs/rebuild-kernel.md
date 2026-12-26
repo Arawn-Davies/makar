@@ -61,8 +61,7 @@ hand-edit `src/userspace/rebuild-kernel.sh` — edit `build-kernel-tcc.sh`
 and re-run it):
 
 1. `mkdir /bin/ktcc` — scratch dir for the `.o` files.  `/bin` lives on
-   the rootfs (the installer creates it; tmpfs is flat so `/tmp` can't
-   hold the per-source tree).  On a CD-ROM-only live boot the rootfs is
+   the rootfs (the installer creates it), so the objects don't take up memory.  On a CD-ROM-only live boot the rootfs is
    read-only ISO9660 and this step will fail — run from an installed
    HDD boot instead.
 2. `tcc -c /apps/kend.S -o /tmp/ktcc/kend.o` — the `_kernel_end`
