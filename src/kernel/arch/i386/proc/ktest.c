@@ -3954,11 +3954,13 @@ static int      fake_queued(void) { return s_fake_busy ? 3 : 0; }
 static int fake_mix(uint32_t tick)
 {
     int before = s_fake_submits;
-    preempt_disable();
+    uint32_t flags;
+    /* The timer calls sound_tick() too, and must not do so in the middle. */
+    asm volatile ("pushfl; popl %0; cli" : "=r"(flags) : : "memory");
     s_fake_busy = 0;
     sound_tick(tick);
     s_fake_busy = 1;
-    preempt_enable();
+    asm volatile ("pushl %0; popfl" : : "r"(flags) : "memory", "cc");
     return s_fake_submits - before;
 }
 
