@@ -71,7 +71,8 @@ static void ac97_submit(void)
 }
 
 static const sound_card_t s_card = {
-    .name = "AC'97", .buffer = ac97_buffer, .submit = ac97_submit, .queued = ac97_queued,
+    .name = "AC'97", .ahead = 3,
+    .buffer = ac97_buffer, .submit = ac97_submit, .queued = ac97_queued,
 };
 
 static int ac97_probe(pci_device_t *d)

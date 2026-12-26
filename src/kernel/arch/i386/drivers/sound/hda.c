@@ -94,6 +94,9 @@ enum { W_DAC = 0, W_MIXER = 2, W_PIN = 4 };
 #define MAX_STEPS     5             /* from a pin to a converter; mostly 1 to 3 */
 
 #define BUFFERS       16u           /* 170 ms, longer than ticks ever stay away */
+/* 64 ms.  The card does not wait for us, and QEMU's fetches up to 43 ms in one go
+ * after a pause, such as when it was busy drawing its window. */
+#define QUEUE_AHEAD   6
 #define BLOCK_BYTES   (SOUND_BLOCK * 4u)
 
 typedef struct {
@@ -143,7 +146,8 @@ static void hda_submit(void)
 }
 
 static const sound_card_t s_card = {
-    .name = "HD Audio", .buffer = hda_buffer, .submit = hda_submit, .queued = hda_queued,
+    .name = "HD Audio", .ahead = QUEUE_AHEAD,
+    .buffer = hda_buffer, .submit = hda_submit, .queued = hda_queued,
 };
 
 /* Codecs ------------------------------------------------------------------- */

@@ -25,7 +25,6 @@
 
 #define STREAMS      8
 #define RING         8192u          /* frames; a power of two, 171 ms */
-#define QUEUE_AHEAD  3              /* blocks on the card, about 32 ms */
 #define START_AT     (SOUND_BLOCK * 2)
 #define IDLE_TICKS   (TIMER_HZ / 25)
 
@@ -107,7 +106,7 @@ static int mix_block(int16_t *out, uint32_t tick)
 void sound_tick(uint32_t tick)
 {
     /* With nothing to play the card runs out of blocks and stops by itself. */
-    while (s_card && s_card->queued() < QUEUE_AHEAD && mix_block(s_card->buffer(), tick))
+    while (s_card && s_card->queued() < s_card->ahead && mix_block(s_card->buffer(), tick))
         s_card->submit();
 }
 

@@ -11,6 +11,7 @@ struct fd_entry;
 /* A sound card.  All of it is called with interrupts off. */
 typedef struct {
     const char *name;
+    int      ahead;             /* blocks to keep queued */
     int16_t *(*buffer)(void);   /* where the next SOUND_BLOCK frames go */
     void     (*submit)(void);   /* play them after what is queued */
     int      (*queued)(void);   /* blocks not finished yet */

@@ -46,13 +46,14 @@ keyboard are handled in the kernel, so they work in any program.
 
 `write` converts to the card's format, 48 kHz 16-bit stereo, and fills the stream's
 ring. On each timer tick `sound_tick()` adds the streams up in blocks of 512 frames
-until three blocks, 32 ms, are queued on the card. With nothing to play no blocks
+until enough blocks are queued on the card (`ahead`): three, 32 ms, for AC'97 and six
+for HD Audio, which does not wait when it runs dry. With nothing to play no blocks
 are queued; an AC'97 card then stops, and HD Audio plays silence.
 
 ## Drivers
 
-A driver fills in a `sound_card_t` with three functions: where the next block goes,
-play it, and how many blocks are still queued. It calls `sound_set_card()`, and
+A driver fills in a `sound_card_t`: how many blocks to keep queued, and three functions:
+where the next block goes, play it, and how many blocks are still queued. It calls `sound_set_card()`, and
 registers `sound_tick` with the timer. No interrupt handler is needed.
 
 `ac97.c` drives Intel's ICH controllers, which QEMU (`-device AC97`) and VirtualBox
@@ -65,6 +66,9 @@ line-out, speaker and headphone pin back to a converter and switches on what is 
 way. All outputs play at once: the speakers stay on with headphones plugged in. HDMI,
 S/PDIF and recording are not supported, nor are laptops whose speakers need commands
 of their own.
+
+In QEMU, give `hda-output` the option `use-timer=off`, as `run.sh` does. Otherwise QEMU
+drops 43 ms of sound each time it is held up, for example by drawing its window.
 
 The first card that works is used. A graphics card's HD Audio has no analogue output, so
 it is passed over.

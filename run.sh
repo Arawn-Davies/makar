@@ -443,10 +443,11 @@ _sound_args() {
     printf -- '-audiodev %s,id=snd0 %s' "$_drv" "$(_sound_card)"
 }
 
-# SOUND_CARD=hda gives the guest Intel HD Audio instead of AC'97.
+# SOUND_CARD=hda gives the guest Intel HD Audio instead of AC'97.  With its timer
+# on, QEMU drops 43 ms of sound whenever something, like drawing, holds it up.
 _sound_card() {
     case "${SOUND_CARD:-ac97}" in
-        hda) printf -- '-device intel-hda -device hda-output,audiodev=snd0' ;;
+        hda) printf -- '-device intel-hda -device hda-output,use-timer=off,audiodev=snd0' ;;
         *)   printf -- '-device AC97,audiodev=snd0' ;;
     esac
 }

@@ -3981,7 +3981,7 @@ static int fake_mix(uint32_t tick)
 static void test_sound(void)
 {
     ktest_begin("sound", "/dev/dsp: conversion, mixing, volume, close");
-    static const sound_card_t fake = { "fake", fake_buffer, fake_submit, fake_queued };
+    static const sound_card_t fake = { "fake", 3, fake_buffer, fake_submit, fake_queued };
     static int16_t pcm[1024 * 2];
     static uint8_t pcm8[1024];
     fd_entry_t a, b, m;
