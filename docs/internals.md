@@ -42,7 +42,8 @@ comes up — to choose a mode:
   bootloader-provided LFB (Limine) is adopted as a text console without binding
   the accelerated driver.
 - **Hardware info** (`hwspecs`): one-shot — prints the machine's specs (the
-  `/proc/{uname,cpuinfo,meminfo}` the `about` command reads), waits for a key,
+  `/proc/{uname,cpuinfo,meminfo}` the `about` command reads, without its device
+  list, which would not fit), waits for a key,
   reboots.
 - **Rescue** (`shell=rescue`) and **Serial console** (`console=ttyS0`) as before.
 

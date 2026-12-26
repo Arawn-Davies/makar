@@ -21,6 +21,8 @@ static const pci_id_entry_t pci_id_table[] = {
     { 0x8086, 0x7010, "Intel Corporation",                    "82371SB PIIX3 IDE [Natoma/Triton II]" },
     { 0x8086, 0x7020, "Intel Corporation",                    "82371SB PIIX3 USB [Natoma/Triton II]" },
     { 0x8086, 0x7111, "Intel Corporation",                    "82371AB/EB/MB PIIX4 IDE" },
+    { 0x8086, 0x7113, "Intel Corporation",                    "82371AB/EB/MB PIIX4 ACPI" },
+    { 0x8086, 0x293E, "Intel Corporation",                    "ICH9 HD Audio Controller" },
     { 0x8086, 0x100E, "Intel Corporation",                    "82540EM Gigabit Ethernet Controller" },
     { 0x8086, 0x100F, "Intel Corporation",                    "82545EM Gigabit Ethernet Controller (Copper)" },
     { 0x8086, 0x10D3, "Intel Corporation",                    "82574L Gigabit Network Connection" },
@@ -162,9 +164,11 @@ const char *pci_class_name(uint8_t cls, uint8_t sub)
     case 0x03: return "Display";
     case 0x04:
         switch (sub) {
-        case 0x01: return "Audio";
+        case 0x01:
+        case 0x03: return "Audio";
         default:   return "Multimedia";
         }
+    case 0x05: return "Memory";
     case 0x06:
         switch (sub) {
         case 0x00: return "Host Bridge";
@@ -172,6 +176,9 @@ const char *pci_class_name(uint8_t cls, uint8_t sub)
         case 0x04: return "PCI-PCI Bridge";
         default:   return "Bridge";
         }
+    case 0x07: return "Communication";
+    case 0x08: return "System";
+    case 0x09: return "Input";
     case 0x0C:
         switch (sub) {
         case 0x00: return "FireWire";
@@ -179,8 +186,23 @@ const char *pci_class_name(uint8_t cls, uint8_t sub)
         case 0x05: return "SMBus";
         default:   return "Serial Bus";
         }
+    case 0x0D: return "Wireless";
     default: return "Unknown";
     }
+}
+
+int pci_is_express(const pci_device_t *d)
+{
+    if (!(pci_read16(d->bus, d->dev, d->func, 0x06) & 0x10u))
+        return 0;                               /* no capability list */
+    uint8_t at = pci_read8(d->bus, d->dev, d->func, 0x34) & 0xFCu;
+    for (int i = 0; at && i < 48; i++) {        /* a broken list can be a loop */
+        uint16_t cap = pci_read16(d->bus, d->dev, d->func, at);
+        if ((cap & 0xFFu) == 0x10u)
+            return 1;
+        at = (uint8_t)(cap >> 8) & 0xFCu;
+    }
+    return 0;
 }
 
 /* --------------------------------------------------------------------------

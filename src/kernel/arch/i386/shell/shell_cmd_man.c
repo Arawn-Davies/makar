@@ -44,8 +44,8 @@ static const man_entry_t man_table[] = {
       "Usage: version\n\nPrints the linked kernel and shell component versions and the build date/time.\n"
     },
     { "about",
-      "show identity, credits, and licence",
-      "Usage: about\n\nPrints the Makar identity line, copyright, and licence (moved off the boot banner).\n"
+      "show identity, licence, devices and drivers",
+      "Usage: about\n\nPrints the Makar identity line, copyright and licence, then every device\nwith its driver (/proc/hardware).\n"
     },
     { "clear",
       "clear the screen",

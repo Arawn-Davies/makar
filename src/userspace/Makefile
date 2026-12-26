@@ -149,7 +149,7 @@ mxedit.elf: crt0.o mxedit.o gui_gfx.o gui_ui.o gui_browser.o makx.o libc.a
 mxtasks.elf: crt0.o mxtasks.o gui_gfx.o gui_ui.o makx.o
 	$(LD) $(LDFLAGS) -o $@ $^
 
-mxabout.elf: crt0.o mxabout.o gui_gfx.o makx.o
+mxabout.elf: crt0.o mxabout.o gui_gfx.o gui_ui.o makx.o
 	$(LD) $(LDFLAGS) -o $@ $^
 
 mxclock.elf: crt0.o mxclock.o gui_gfx.o gui_ui.o makx.o

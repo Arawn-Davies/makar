@@ -244,7 +244,7 @@ static const icon_def_t icon_defs[] = {
     {"Editor",  RGB(0x35,0xc7,0x59),"/apps/mxedit.elf",   628,444, 0,        "editor"},
     {"Tasks",   RGB(0x9b,0x6c,0xff),"/apps/mxtasks.elf",  568,384, 0,        "tasks"},
     {"Doom",    RGB(0xc0,0x40,0x40),"/apps/doom.elf",     648,424, 0,        "doom"},
-    {"About",   RGB(0x35,0x6a,0xa8),"/apps/mxabout.elf",  568,454, 0,        "about"},
+    {"About",   RGB(0x35,0x6a,0xa8),"/apps/mxabout.elf",  688,474, 0,        "about"},
     {"Clock",   RGB(0x40,0xc0,0xb0),"/apps/mxclock.elf",  384,232, 0,        "clock"},
     {"Calc",    RGB(0xe0,0x80,0x40),"/apps/mxcalc.elf",   264,324, 0,        "calc"},
     {"Disk",    RGB(0xc0,0xa0,0x40),"/apps/mxdisk.elf",   528,384, 0,        "disk"},

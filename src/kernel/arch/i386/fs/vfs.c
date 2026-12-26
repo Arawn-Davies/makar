@@ -1556,10 +1556,11 @@ int vfs_stat(const char *path, vfs_stat_info_t *out)
     }
     case VFS_BACKEND_PROCFS: {
         if (!procfs_file_exists(drv)) return -1;
-        uint8_t *s = (uint8_t *)kmalloc(4096);
+        /* /proc/hardware is the longest: 128 devices at most. */
+        uint8_t *s = (uint8_t *)kmalloc(16u * 1024u);
         if (!s) return -1;
         uint32_t got = 0;
-        int rc = procfs_read_file(drv, s, 4096, &got);
+        int rc = procfs_read_file(drv, s, 16u * 1024u, &got);
         kfree(s);
         if (rc != 0) return -1;
         out->size = got; out->kind = VFS_STAT_FILE; return 0;

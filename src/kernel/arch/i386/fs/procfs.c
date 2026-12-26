@@ -18,6 +18,9 @@
 #include <kernel/netdev.h>  /* netdev_present()/netdev_name() -> NIC driver */
 #include <kernel/net_lwip.h>
 #include <kernel/rtc.h>     /* CMOS RTC reader for /proc/rtc */
+#include <kernel/ide.h>
+#include <kernel/mouse.h>
+#include <kernel/sound.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -39,6 +42,7 @@ typedef enum {
     PROC_RESOLV,
     PROC_PASSWD,
     PROC_GROUP,
+    PROC_HARDWARE,
 } procfs_id_t;
 
 typedef struct {
@@ -55,6 +59,7 @@ static const procfs_entry_t s_entries[] = {
     { "resolv.conf", PROC_RESOLV },
     { "passwd",  PROC_PASSWD  },
     { "group",   PROC_GROUP   },
+    { "hardware", PROC_HARDWARE },
     { NULL,      PROC_NONE    },
 };
 
@@ -223,6 +228,97 @@ static void render_cpuinfo(pf_writer_t *w)
     pf_puts(w, "netdev      : ");
     pf_puts(w, netdev_present() ? (netdev_name() ? netdev_name() : "unknown") : "none");
     pf_putc(w, '\n');
+    pf_puts(w, "sound       : ");
+    pf_puts(w, sound_card() ? sound_card()->name : "none");
+    pf_putc(w, '\n');
+}
+
+/* -------------------------------------------------------------------------
+ * hardware
+ * ---------------------------------------------------------------------- */
+
+/* `s` in a column of `width`, with at least one space after it. */
+static void pf_col(pf_writer_t *w, const char *s, uint32_t width)
+{
+    uint32_t end = w->len + width;
+    while (*s && w->len + 1u < end) pf_putc(w, *s++);
+    while (w->len < end && w->len < w->cap) pf_putc(w, ' ');
+}
+
+/* Everything of a line but the name, which comes last as it can be long. */
+static void hw_line(pf_writer_t *w, const char *bus, const char *addr, int irq,
+                    const char *driver, const char *type)
+{
+    char num[4] = "-";
+    if (irq >= 0) {
+        num[0] = (char)(irq > 9 ? '1' : '0' + irq);
+        num[1] = (char)(irq > 9 ? '0' + irq - 10 : '\0');
+        num[2] = '\0';
+    }
+    pf_col(w, bus, 5);
+    pf_col(w, addr, 8);
+    pf_col(w, num, 4);
+    pf_col(w, driver ? driver : "-", 12);
+    pf_col(w, type, 16);
+}
+
+static void render_hardware(pf_writer_t *w)
+{
+    static const char hex[] = "0123456789abcdef";
+    int display = 0;
+
+    pf_puts(w, "BUS  ADDRESS IRQ DRIVER      TYPE            NAME\n");
+    for (int i = 0; i < pci_device_count; i++) {
+        const pci_device_t *d = &pci_devices[i];
+        char addr[8] = { hex[d->bus >> 4], hex[d->bus & 15], ':', hex[d->dev >> 4],
+                         hex[d->dev & 15], '.', (char)('0' + d->func), '\0' };
+        const char *vendor = pci_vendor_name(d->vendor_id);
+        const char *name = pci_device_name(d->vendor_id, d->device_id);
+        const char *driver = d->driver;
+        /* Display drivers are bound by video_init(), to the first one found. */
+        if (d->class_code == 0x03 && !display++ && !driver && video_active())
+            driver = video_active()->name;
+        hw_line(w, pci_is_express(d) ? "PCIe" : "PCI", addr,
+                d->irq_line && d->irq_line < 16 ? d->irq_line : -1, driver,
+                pci_class_name(d->class_code, d->subclass));
+        if (vendor) {
+            pf_puts(w, vendor);
+            pf_putc(w, ' ');
+        }
+        if (name) {
+            pf_puts(w, name);
+        } else {
+            for (int s = 12; s >= 0; s -= 4) pf_putc(w, hex[d->vendor_id >> s & 15]);
+            pf_putc(w, ':');
+            for (int s = 12; s >= 0; s -= 4) pf_putc(w, hex[d->device_id >> s & 15]);
+        }
+        pf_putc(w, '\n');
+    }
+    for (uint8_t i = 0; i < IDE_MAX_DRIVES; i++) {
+        const ide_drive_t *d = ide_get_drive(i);
+        if (!d || !d->present)
+            continue;
+        char addr[4] = { (char)('0' + d->channel), ':', (char)('0' + d->drive), '\0' };
+        hw_line(w, "ATA", addr, 14 + d->channel, "ide",
+                d->type == IDE_TYPE_ATAPI ? "CD/DVD drive" : "Disk");
+        pf_puts(w, d->model);
+        pf_putc(w, '\n');
+    }
+    /* The ISA bus can't be asked what is on it; these are what a PC always has. */
+    hw_line(w, "ISA", "020", 2, "pic", "System");
+    pf_puts(w, "Interrupt controller (8259)\n");
+    hw_line(w, "ISA", "040", 0, "timer", "System");
+    pf_puts(w, "Interval timer (8254)\n");
+    hw_line(w, "ISA", "060", 1, "keyboard", "Input");
+    pf_puts(w, "PS/2 keyboard\n");
+    if (mouse_present()) {
+        hw_line(w, "ISA", "060", 12, "mouse", "Input");
+        pf_puts(w, "PS/2 mouse\n");
+    }
+    hw_line(w, "ISA", "070", 8, "rtc", "System");
+    pf_puts(w, "Real-time clock\n");
+    hw_line(w, "ISA", "3f8", 4, "serial", "Communication");
+    pf_puts(w, "Serial port COM1\n");
 }
 
 /* -------------------------------------------------------------------------
@@ -438,6 +534,7 @@ int procfs_read_file(const char *path, void *buf, uint32_t bufsz,
     case PROC_RESOLV:  render_resolv(&w);  break;
     case PROC_PASSWD:  render_users(&w, 0); break;
     case PROC_GROUP:   render_users(&w, 1); break;
+    case PROC_HARDWARE: render_hardware(&w); break;
     default: break;
     }
 

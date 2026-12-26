@@ -431,6 +431,20 @@ static void test_pci_bind(void)
 
     KTEST_ASSERT(pci_probe_all() == 0);          /* re-probe skips bound devices */
 
+    /* This also runs behind a normal boot, and /proc/hardware shows drivers. */
+    for (int i = 0; i < pci_device_count; i++)
+        if (pci_devices[i].driver == test_pci_drv.name)
+            pci_devices[i].driver = NULL;
+
+    static char hw[8192];
+    uint32_t got = 0;
+    KTEST_ASSERT(vfs_read_file("/proc/hardware", hw, sizeof(hw) - 1, &got) == 0);
+    hw[got < sizeof(hw) ? got : sizeof(hw) - 1] = '\0';
+    KTEST_ASSERT(strncmp(hw, "BUS  ADDRESS IRQ DRIVER      TYPE            NAME\n", 50) == 0);
+    KTEST_ASSERT(strstr(hw, "\nPCI  00:00.0 ") != NULL);
+    KTEST_ASSERT(strstr(hw, "\nISA  060     1   keyboard    Input           PS/2 keyboard\n") != NULL);
+    KTEST_ASSERT(strstr(hw, "ktest-hostbridge") == NULL);
+
     ktest_summary();
 }
 

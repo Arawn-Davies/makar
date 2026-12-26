@@ -2272,7 +2272,7 @@ static void syscall_run(registers_t *regs)
     case SYS_PCI_INFO: {
         char    *buf = (char *)(uintptr_t)regs->ebx;
         uint32_t cap = regs->ecx;
-        if (!buf || cap < 128) { regs->eax = 0; break; }   /* one line is up to 96 */
+        if (!buf || cap < 160) { regs->eax = 0; break; }   /* one line is up to 128 */
         uint32_t off = 0;
 
 #define PCI_APPEND(s) do { for (const char *_p = (s); *_p && off < cap - 2; _p++) buf[off++] = *_p; } while(0)
@@ -2286,7 +2286,7 @@ static void syscall_run(registers_t *regs)
     else while (_v) { _d[--_i] = (char)('0' + _v % 10); _v /= 10; } \
     PCI_APPEND(_d + _i); } while(0)
 
-        for (int i = 0; i < pci_device_count && off < cap - 96; i++) {
+        for (int i = 0; i < pci_device_count && off < cap - 128; i++) {
             const pci_device_t *d = &pci_devices[i];
             /* BB:DD.F  Class [CCSS]: Vendor Device (rev RR) [IRQ=N] */
             PCI_BYTE_HEX(d->bus);  buf[off++] = ':';
@@ -2308,6 +2308,9 @@ static void syscall_run(registers_t *regs)
             PCI_APPEND("  (rev "); PCI_BYTE_HEX(d->revision_id); buf[off++] = ')';
             if (d->irq_line && d->irq_line != 0xFF) {
                 PCI_APPEND("  IRQ="); PCI_DEC(d->irq_line);
+            }
+            if (d->driver) {
+                PCI_APPEND("  driver="); PCI_APPEND(d->driver);
             }
             buf[off++] = '\n';
         }
